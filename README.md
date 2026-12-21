@@ -4,6 +4,49 @@
 
 [US Market Prediction](US%20Market%20Prediction/) 集中了预测入口、研究代码、参数配置、测试和实验结果。根目录的 model 保留上游模型实现。
 
+## 项目结构
+
+日常使用只需运行 [prediction_spy.py](US%20Market%20Prediction/prediction_spy.py) 或 [prediction_equity.py](US%20Market%20Prediction/prediction_equity.py)。两个入口都能直接读取已保存的参数，无需先跑参数搜索。
+
+```text
+Kronos-US-Market/
+├── model/                         # Kronos 原始模型
+│   ├── __init__.py                # 导出模型类，按名称查找模型
+│   ├── kronos.py                  # 分词器、预测模型、采样和批量推理接口
+│   └── module.py                  # 量化、时间编码、注意力和 Transformer 网络层
+├── US Market Prediction/          # 我们开发的部分
+│   ├── prediction_spy.py          # SPY 预测入口及两个程序共用的日线预测、周回测和绘图逻辑
+│   ├── prediction_equity.py       # 个股预测入口，接收股票代码并调用共用逻辑
+│   ├── configs/                    # 优化参数与研究设置
+│   │   ├── kronos_spy_optimized.yaml  # SPY 专用推理参数
+│   │   ├── kronos_us_general.yaml     # 其他美股通用推理参数
+│   │   └── kronos_optimization.yaml   # 搜索范围、日期划分、随机种子、验证标的和预算
+│   ├── kronos_optimization/       # 参数优化与评估模块
+│   │   ├── __init__.py            # 标识 Python 包
+│   │   ├── data.py                # 交易日历、日线清洗、分红和成交量处理
+│   │   ├── engine.py              # 加载权重、构造历史窗口、执行推理并缓存结果
+│   │   ├── stages.py              # 计算预测误差，执行六阶段参数敏感性实验
+│   │   ├── study.py               # 管理 Optuna 搜索、跨标的验证和参数冻结
+│   │   ├── evaluation.py          # 基准比较、市场状态分析、留出评估和未来预测
+│   │   └── visualization.py       # 从实验结果生成 13 张分析图
+│   ├── research/                  # 已归档的实验成果
+│   │   ├── 383f03552b36/          # 早期优化的参数、试验记录、验证和留出指标
+│   │   └── checkpoint_comparison/ # 三种模型的 150 次试验、复评、冻结参数和对比图
+│   ├── prepare_research.py        # 下载固定版本的权重并补齐研究行情
+│   ├── run_kronos_optimization.py # 参数优化主入口，通过 --mode 选择研究阶段
+│   ├── compare_checkpoints.py     # Mini、Small、Base 各测试 50 组参数并分别选优
+│   ├── checkpoint_report.py       # 对冻结配置进行历史回放，生成对比表和图
+│   ├── checkpoint_forward.py      # 开盘前归档预测，待真实行情齐全后评分
+│   ├── verify_optimization.py     # 复核参数优化与留出评估的产物
+│   ├── verify_checkpoints.py      # 复算三种模型的筛选、复评和回放分数
+│   ├── test_optimization.py       # 检查时间对齐、未来数据泄漏、指标和采样逻辑
+│   └── test_prediction_history.py # 检查日期输入、节假日和缺失行情处理
+├── README.md                      # 项目说明与运行指南
+├── requirements.txt               # Python 依赖
+├── .gitignore                     # 排除环境、权重、原始行情、缓存和本地输出
+└── LICENSE                        # 上游 Kronos 的 MIT 许可证
+```
+
 ## 快速开始
 
 在项目根目录打开 PowerShell。推荐使用 Python 3.12 或更新的兼容版本，并安装含 Tk 的 Python 发行版。需要 NVIDIA 加速时先按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/) 安装对应的 CUDA 版 torch。程序自动选用可用的 GPU，也可添加 `--device cpu`。
@@ -26,6 +69,54 @@ Set-Location "US Market Prediction"
 
 首次使用需要联网获取 Yahoo Finance 日线和 Hugging Face 的固定版本权重。CSV 与图表保存到 output 下的股票和参数目录。预测从指定日期后的首个 NYSE 交易日开始。盘中或最新收盘价缺失时会从最后有效收盘日开始推算，跨过中间交易日，只展示目标区间。价格为按起点报价换算的总回报等价价格。复权使用当日分红，历史数据可能因供应商修订而改变。
 
+## 脚本使用指南
+
+### 日常预测
+
+| 入口 | 输入与处理 | 结果 |
+|---|---|---|
+| `prediction_spy.py` | 固定标的为 SPY。读取美东日期，校验连续日线，加载 SPY 参数，按 NYSE 日历推算未来交易日。 | 在 `output/SPY/spy_optimized/` 下保存预测和周回测的 CSV、PNG。 |
+| `prediction_equity.py` | 接受股票代码或弹窗输入，例如 NVDA。调用 SPY 脚本的共用函数。输入 SPY 时自动切换到 SPY 专用参数。 | 普通股票的结果位于 `output/<股票代码>/us_general/`。 |
+
+指定日期后，结果按 `as_of/YYYY-MM-DD/` 分目录保存。CSV 中的 `requested_date` 是用户指定的日期，`last_observed` 是实际使用的最后收盘日。盘中运行时两个日期可能不同。使用 `--offline` 时仅读取本地行情和权重。使用 `--backtest` 只运行 54 周回测。使用 `--no-show` 时不会弹窗，个股入口需传股票代码。
+
+### 参数优化与模型比较
+
+| 脚本 | 何时使用 | 关键行为与输出 |
+|---|---|---|
+| `prepare_research.py` | 首次在本机复现实验 | 下载三个模型和两个分词器，补齐 SPY 和 15 个验证标的的 Parquet 文件。已有文件会跳过。SPY 快照截至 2026-12-11，其他标的截至 2025-09-30。 |
+| `run_kronos_optimization.py` | 按下方命令分阶段执行 | `audit` 检查模型和设备，`smoke-test` 试跑两条历史预测，`sensitivity` 筛选参数，`optimize` 搜索并冻结配置，`holdout` 评估留出期，`predict` 生成预测，`visualize` 绘图。 |
+| `compare_checkpoints.py` | 比较不同规模的模型 | 每种模型先用 12 个日期和两个种子筛选，再用 24 个日期和五个种子复评前三名。保存 `trials.csv`、`confirmation.csv` 和 `frozen.json`。 |
+| `checkpoint_report.py` | 由模型比较脚本自动调用 | 将三个冻结候选与现用 SPY 配置、零收益基准放在相同日期回放，生成 `exploratory.csv`、`summary.csv` 和 `comparison.png`。 |
+| `checkpoint_forward.py` | 模型比较完成后，使用更新过的 SPY 日线 | 默认在下个交易日开盘前归档预测。加 `--score` 只对已获得全部 15 个交易日真实结果的记录评分。已错过的开盘时间无法补录。 |
+
+### 内部模块如何配合
+
+1. `kronos_optimization/data.py` 确定已经收盘的交易日，统一日期和列名，按除息日构造总回报序列。`engine.py` 将每个预测日期之前的历史窗口与未来日期配对，按模型匹配分词器，并按输入数据、版本、参数和种子缓存预测。
+2. `stages.py` 依次比较采样次数、回看长度、温度、Top-p、模型规模和 Top-k。默认比较第 1、3、5、10、15 个交易日相对零收益基准的平方误差，取等权平均，越低越好。
+3. `study.py` 根据筛选结果缩小搜索范围，用 SQLite 保存 Optuna 试验。SPY 专用参数按 SPY 验证损失选择，通用参数按 15 个辅助标的的平均损失选择。冻结结果与日常程序读取的 `configs/` 分开保存。
+4. `evaluation.py` 对比零收益、历史均值、动量及各组模型参数，分别统计重叠和不重叠区间的误差。`visualization.py` 读取生成的表格，将参数敏感性、模型成本、预测期限及市场状态等图表写入 `charts/`。
+
+### 测试与结果复核
+
+- `test_prediction_history.py` 测试两种日期格式、周末与节假日、末尾缺失收盘价，以及历史窗口中断时的处理。
+- `test_optimization.py` 检查预测标签是否跨越分期边界、修改未来价格是否影响历史输入，以及提前收盘、分红、损失函数和 Top-k 过滤。缺少本地 SPY 数据时会跳过两项数据测试。
+- `verify_optimization.py` 在优化、留出、预测和绘图完成后运行。从本地预测数组复算损失，并检查参数选择、留出锁、缓存、预测日期及图表数量。
+- `verify_checkpoints.py` 在三模型比较完成后运行。从缓存复算 150 次筛选和 9 次复评，检查冻结参数、时间戳和历史回放结果。
+
+### 在哪里找文件
+
+以下路径均相对于 `US Market Prediction/`。只有 `research/` 中的精选结果随 Git 仓库提供。完整复核需要本地运行生成的预测数组和缓存。
+
+| 目录 | 用途 |
+|---|---|
+| `output/` | 日常 SPY 与个股预测、周回测的表格及图表 |
+| `optimization_data/` | 本地原始日线快照 |
+| `optimization_cache/` | 各次推理的预测数组及对应的参数记录 |
+| `optimization_results/<实验编号>/` | 参数搜索数据库、试验记录、冻结配置、指标和图表 |
+| `optimization_results/checkpoint_comparison/` | 三模型对比结果及 `forward/` 下按日期归档的前瞻预测 |
+| `research/` | 已整理的历史实验摘要，供直接查阅 |
+
 ## 参数与实验证据
 
 | 用途 | 模型 | 回看 | 温度 | Top-k | 采样 |
@@ -41,7 +132,7 @@ Set-Location "US Market Prediction"
 
 ## 研究命令
 
-准备数据会下载全部检查点和 16 个标的。研究使用固定历史区间，默认比较脚本需要 CUDA。各阶段可单独运行。已有研究结果保存在 research，新运行写入 optimization_results。不要根据历史留出分数重新调整参数。
+以下命令沿用快速开始中的 `$py`，在 `US Market Prediction/` 下执行。只做日常预测可跳过本节。研究使用固定历史区间，默认比较脚本需要 CUDA。各阶段可单独运行。已有研究结果保存在 research，新运行写入 optimization_results。不要根据历史留出分数重新调整参数。
 
 ```powershell
 & $py prepare_research.py
@@ -53,11 +144,21 @@ Set-Location "US Market Prediction"
 & $py run_kronos_optimization.py --mode predict
 & $py run_kronos_optimization.py --mode visualize
 & $py verify_optimization.py
+```
+
+三模型比较可在准备好研究数据后单独运行。
+
+```powershell
 & $py compare_checkpoints.py
 & $py verify_checkpoints.py
 ```
 
-checkpoint_forward.py 用于在开盘前保存对比研究的前瞻记录，需要独立更新本地日线。不会自动定时执行。
+以下两条命令按需手动执行，不会创建定时任务。归档前请确保本地 SPY 日线已更新。
+
+```powershell
+& $py checkpoint_forward.py
+& $py checkpoint_forward.py --score
+```
 
 ## 来源
 
