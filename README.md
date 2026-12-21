@@ -2,14 +2,17 @@
 
 使用 Kronos 预训练模型预测 SPY 和美股未来 15 个交易日的走势。支持按日期回看、54 周滚动回测、参数搜索与模型对比。预测仅用于研究。
 
+[US Market Prediction](US%20Market%20Prediction/) 集中了预测入口、研究代码、参数配置、测试和实验结果。根目录的 model 保留上游模型实现。
+
 ## 快速开始
 
 在项目根目录打开 PowerShell。推荐使用 Python 3.12 或更新的兼容版本，并安装含 Tk 的 Python 发行版。需要 NVIDIA 加速时先按 [PyTorch 安装指南](https://pytorch.org/get-started/locally/) 安装对应的 CUDA 版 torch。程序自动选用可用的 GPU，也可添加 `--device cpu`。
 
 ```powershell
 python -m venv .venv
-$py = '.\.venv\Scripts\python.exe'
+$py = (Resolve-Path '.\.venv\Scripts\python.exe').Path
 & $py -m pip install -r requirements.txt
+Set-Location "US Market Prediction"
 & $py prediction_spy.py
 & $py prediction_equity.py
 ```
@@ -30,11 +33,11 @@ $py = '.\.venv\Scripts\python.exe'
 | SPY | Mini | 64 | 1.2 | 50 | 20 |
 | 其他股票 | Mini | 64 | 1.0 | 50 | 20 |
 
-默认参数来自 configs 下的 YAML。正数 top-k 会跳过 top-p。保留原程序的默认配置。后续 150 次独立参数比较的优胜配置另存于 [研究结果](research/checkpoint_comparison/summary.csv)。三个候选模型在 2026 年 4 月至 12 月探索性回放中的归一化损失都高于零收益基准 1。模型优势尚未得到前瞻验证。
+默认参数来自 configs 下的 YAML。正数 top-k 会跳过 top-p。保留原程序的默认配置。后续 150 次独立参数比较的优胜配置另存于 [研究结果](US%20Market%20Prediction/research/checkpoint_comparison/summary.csv)。三个候选模型在 2026 年 4 月至 12 月探索性回放中的归一化损失都高于零收益基准 1。模型优势尚未得到前瞻验证。
 
-![三种模型的比较](research/checkpoint_comparison/comparison.png)
+![三种模型的比较](US%20Market%20Prediction/research/checkpoint_comparison/comparison.png)
 
-[早期研究](research/383f03552b36/)包括验证、历史留出、模型对比和参数记录。保留的表格来自原实验。权重、原始行情和本地缓存不随仓库分发。用新版行情重跑可能得到不同结果。
+[早期研究](US%20Market%20Prediction/research/383f03552b36/)包括验证、历史留出、模型对比和参数记录。保留的表格来自原实验。权重、原始行情和本地缓存不随仓库分发。用新版行情重跑可能得到不同结果。
 
 ## 研究命令
 

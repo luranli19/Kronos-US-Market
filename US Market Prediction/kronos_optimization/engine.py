@@ -1,6 +1,7 @@
 """One instrument per batch. Only date metadata extends past the forecast origin."""
 import hashlib
 import json
+import sys
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -11,7 +12,9 @@ import torch
 from huggingface_hub import snapshot_download
 
 HOME = Path(__file__).resolve().parents[1]
-REPO = HOME
+REPO = HOME.parent
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
 from .data import adjusted, normalize, sessions
 from model import Kronos, KronosPredictor, KronosTokenizer
 
@@ -36,7 +39,7 @@ def write(path, obj):
 
 
 VERSION = sha(b"".join(p.read_bytes() for p in [Path(__file__), REPO/"model/kronos.py",
-              REPO/"model/module.py", REPO/"kronos_optimization/data.py"]))
+              REPO/"model/module.py", HOME/"kronos_optimization/data.py"]))
 
 
 @lru_cache(None)
