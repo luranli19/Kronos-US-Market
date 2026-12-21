@@ -1,0 +1,53 @@
+{
+  "configs": {
+    "spy_optimized": {
+      "sample_count": 20,
+      "model": "Kronos-mini",
+      "lookback": 64,
+      "temperature": 1.2,
+      "top_k": 50,
+      "top_p": 1.0
+    },
+    "us_general": {
+      "sample_count": 20,
+      "model": "Kronos-mini",
+      "lookback": 64,
+      "temperature": 1.0,
+      "top_k": 50,
+      "top_p": 1.0
+    }
+  },
+  "shortlist": [
+    {
+      "sample_count": 20,
+      "model": "Kronos-mini",
+      "lookback": 64,
+      "temperature": 1.2,
+      "top_k": 50,
+      "top_p": 1.0
+    },
+    {
+      "sample_count": 20,
+      "model": "Kronos-mini",
+      "lookback": 64,
+      "temperature": 1.0,
+      "top_k": 50,
+      "top_p": 1.0
+    },
+    {
+      "model": "Kronos-small",
+      "lookback": 32,
+      "temperature": 0.6,
+      "top_p": 0.9,
+      "top_k": 0,
+      "sample_count": 2
+    }
+  ],
+  "asset_average": {
+    "0": 1.0922572027880535,
+    "1": 1.075336956231634,
+    "2": 1.2381558987667307
+  },
+  "frozen_utc": "2026-12-13T07:00:16.577525+00:00",
+  "protocol": "383f03552b36"
+}

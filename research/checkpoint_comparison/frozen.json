@@ -1,0 +1,30 @@
+{
+  "utc": "2026-12-14T01:26:47.679452+00:00",
+  "configs": {
+    "Kronos-mini": {
+      "lookback": 128,
+      "temperature": 0.2,
+      "top_k": 50,
+      "top_p": 1.0,
+      "model": "Kronos-mini",
+      "sample_count": 20
+    },
+    "Kronos-small": {
+      "lookback": 64,
+      "temperature": 0.2,
+      "top_k": 50,
+      "top_p": 1.0,
+      "model": "Kronos-small",
+      "sample_count": 20
+    },
+    "Kronos-base": {
+      "lookback": 64,
+      "temperature": 0.4,
+      "top_k": 10,
+      "top_p": 1.0,
+      "model": "Kronos-base",
+      "sample_count": 20
+    }
+  },
+  "protocol": "25e290256d9783e919d15f8407ce98b5d3e3146cb706c302d6c3f097e231f517"
+}

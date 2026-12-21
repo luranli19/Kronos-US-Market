@@ -1,0 +1,14 @@
+torch>=2.2
+numpy>=2
+pandas>=3,<4
+matplotlib>=3.10
+einops==0.8.1
+huggingface_hub==0.33.1
+tqdm
+safetensors>=0.6.2
+yfinance
+pandas_market_calendars>=5
+PyYAML
+pyarrow
+optuna==5.1.0
+pytest

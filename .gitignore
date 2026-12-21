@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/
+.venv*/
+.env*
+output/
+optimization_data/
+optimization_cache/
+optimization_results/
+EXPERIMENT_LOG.md
+*.parquet
+*.safetensors
+*.pt
+*.pth
+*.sqlite*
