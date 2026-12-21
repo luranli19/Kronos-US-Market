@@ -15,3 +15,5 @@ EXPERIMENT_LOG.md
 *.pt
 *.pth
 *.sqlite*
+
+/US Market Prediction/configs/optimized/

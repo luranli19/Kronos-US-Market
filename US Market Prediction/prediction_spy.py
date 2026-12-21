@@ -31,6 +31,21 @@ def load_parameters(profile):
     return params
 
 
+def ticker_parameters(profile, ticker, cutoff, root=None):
+    path = (root or MARKET_DIR) / "configs" / "optimized" / f"{ticker}.yaml"
+    if path.is_file():
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if doc["ticker"] != ticker:
+            raise ValueError(f"Ticker mismatch in {path}")
+        if pd.Timestamp(doc["optimized_through"]) <= pd.Timestamp(cutoff):
+            validate(doc["parameters"])
+            if not re.fullmatch(r"[0-9-]+", str(doc["run"])):
+                raise ValueError(f"Invalid run ID in {path}")
+            return doc["parameters"], f"optimized/{doc['run']}"
+        print(f"Using default profile because {ticker} optimization ends after the forecast origin.")
+    return load_parameters(profile), profile
+
+
 def validated_history(ticker, history, sessions, lookback):
     """Keep the contiguous clean suffix without bridging gaps or inventing prices."""
     fields = COLUMNS + ["dividends"]
@@ -343,11 +358,11 @@ def main(equity_output=None, profile="us_general"):
 
     if ticker == "SPY":
         profile = "spy_optimized"
-    params = load_parameters(profile)
     print(f"Loading completed daily bars for {ticker}.")
-    history, schedule = load_history(ticker, offline=args.offline, lookback=params["lookback"], as_of=args.as_of)
+    history, schedule = load_history(ticker, offline=args.offline, lookback=16, as_of=args.as_of)
     cutoff = pd.Timestamp(args.as_of) if args.as_of else history.index[-1]
-    output_dir = output_dir / profile
+    params, selected = ticker_parameters(profile, ticker, history.index[-1])
+    output_dir = output_dir / selected
     if args.as_of:
         output_dir = output_dir / "as_of" / args.as_of.isoformat()
     if args.offline:
@@ -358,12 +373,19 @@ def main(equity_output=None, profile="us_general"):
     output_dir.mkdir(parents=True, exist_ok=True)
     file_prefix = ticker.lower()
     predictor = load_predictor(params, None if args.device == "auto" else args.device, offline=args.offline)
-    print(f"Frozen profile {profile}: {params}. Prices are total-return equivalents.")
+    print(f"Forecast profile {selected}: {params}. Prices are total-return equivalents.")
     print(f"Kronos device: {predictor.device}")
     if not args.forecast_only:
         weeks = list(schedule.groupby(schedule.index.to_period("W-SUN")))
+        weekly_params = params
+        if selected != profile:
+            complete = [d for _, d in weeks if d.index[-1] <= history.index[-1]]
+            first = complete[-54].index[0] if len(complete) >= 54 else history.index[0]
+            weekly_params, weekly_name = ticker_parameters(profile, ticker, history.index[history.index < first][-1] if history.index[0] < first else first - pd.Timedelta(days=1))
+            print(f"Weekly comparison profile: {weekly_name}")
         eligible = [dates for _, dates in weeks if dates.index[-1] <= history.index[-1]
-                    and dates.index[0] > history.index[params["lookback"] - 1]]
+                    and len(history) >= weekly_params["lookback"]
+                    and dates.index[0] > history.index[weekly_params["lookback"] - 1]]
         if len(eligible) < 54:
             message = f"{ticker}: only {len(eligible)} complete weeks with sufficient context for the 54-week backtest."
             if args.backtest:
@@ -371,8 +393,9 @@ def main(equity_output=None, profile="us_general"):
             print(message, "Skipping backtest and running forecast only.")
         else:
             backtest_weekly(
-                predictor, history, weeks, output_dir / f"{file_prefix}_weekly_backtest.csv",
-                ticker, pyplot, params,
+                load_predictor(weekly_params, predictor.device, args.offline) if weekly_params["model"] != params["model"] else predictor,
+                history, weeks, output_dir / f"{file_prefix}_weekly_backtest.csv",
+                ticker, pyplot, weekly_params,
             )
     if not args.backtest:
         daily = forecast_sessions(schedule.index, history.index[-1], cutoff)

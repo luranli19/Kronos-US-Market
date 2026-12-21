@@ -15,6 +15,7 @@ Kronos-US-Market/
 │   ├── kronos.py                  # 分词器、预测模型、采样和批量推理接口
 │   └── module.py                  # 量化、时间编码、注意力和 Transformer 网络层
 ├── US Market Prediction/          # 我们开发的部分
+│   ├── parameter_optimization.py   # 专属参数优化弹窗及命令行入口
 │   ├── prediction_spy.py          # SPY 预测入口及两个程序共用的日线预测、周回测和绘图逻辑
 │   ├── prediction_equity.py       # 个股预测入口，接收股票代码并调用共用逻辑
 │   ├── configs/                    # 优化参数与研究设置
@@ -25,6 +26,7 @@ Kronos-US-Market/
 │   │   ├── __init__.py            # 标识 Python 包
 │   │   ├── data.py                # 交易日历、日线清洗、分红和成交量处理
 │   │   ├── engine.py              # 加载权重、构造历史窗口、执行推理并缓存结果
+│   │   ├── ticker.py              # 股票参数搜索、滚动窗口、独立回测与配置保存
 │   │   ├── stages.py              # 计算预测误差，执行六阶段参数敏感性实验
 │   │   ├── study.py               # 管理 Optuna 搜索、跨标的验证和参数冻结
 │   │   ├── evaluation.py          # 基准比较、市场状态分析、留出评估和未来预测
@@ -39,6 +41,7 @@ Kronos-US-Market/
 │   ├── checkpoint_forward.py      # 开盘前归档预测，待真实行情齐全后评分
 │   ├── verify_optimization.py     # 复核参数优化与留出评估的产物
 │   ├── verify_checkpoints.py      # 复算三种模型的筛选、复评和回放分数
+│   ├── test_ticker_optimization.py # 窗口边界、模型覆盖、参数隔离和未来数据检查
 │   ├── test_optimization.py       # 检查时间对齐、未来数据泄漏、指标和采样逻辑
 │   └── test_prediction_history.py # 检查日期输入、节假日和缺失行情处理
 ├── README.md                      # 项目说明与运行指南
@@ -68,6 +71,22 @@ Set-Location "US Market Prediction"
 ```
 
 首次使用需要联网获取 Yahoo Finance 日线和 Hugging Face 的固定版本权重。CSV 与图表保存到 output 下的股票和参数目录。预测从指定日期后的首个 NYSE 交易日开始。盘中或最新收盘价缺失时会从最后有效收盘日开始推算，跨过中间交易日，只展示目标区间。价格为按起点报价换算的总回报等价价格。复权使用当日分红，历史数据可能因供应商修订而改变。
+
+## 按股票优化参数
+
+在 PyCharm 直接运行 [parameter_optimization.py](US%20Market%20Prediction/parameter_optimization.py) 打开中文弹窗。选择股票、模型、优化和回测日期、取样间隔、优化次数、计算设备。可选本地离线行情。联网模式按股票请求日线；离线快照必须覆盖回测截止时最近一个交易日。日期按美东计算，建议选已收盘且数据完整的日期。
+
+- **模型和预算**。固定 Mini、Small 或 Base 时可设 1–100 次。Auto 将至少 3 次的总预算轮流分给三个模型。使用固定随机种子无放回抽取回看长度（16、32、64、128）、温度和 top-k 或 top-p 组合。每组使用 20 条路径、两个种子。较长区间或 Base 模型可能需要较长时间。
+- **滚动优化**。可用固定区间，或选择 3、6、12、36 个月窗口。以优化结束日为锚点逐月回移。例如 1–6 月的 3 个月窗口覆盖 1–3、2–4、3–5 和 4–6 月。各窗口单独计分，按平均损失最低选出一组固定参数。重叠窗口共享日期，不能当成独立样本。每次手动运行重新计算，不会自动定时重训。
+- **独立回测**。回测开始日必须晚于优化结束日。每段末尾保留 15 个交易日用于验证真实结果。每个窗口至少需要两个有效预测点，优化前需要 128 根日线作为共同历史。先冻结参数，再比较新参数、内置默认和零收益基准（损失 1，越低越好）。对已查看的历史时期重复实验仍属于探索性评估。
+- **保存与启用**。每次实验都保存到 `optimization_results/tickers/<代码>/<运行编号>/`。查看 `windows.csv`、`window_winners.csv` 和 `trials.csv` 对照窗口与试验，`best.yaml` 保存当次最佳参数，`backtest.csv` 和 `scores.json` 保存回测。默认勾选启用后，成功结束即更新本机 `configs/optimized/<代码>.yaml`，即使独立回测不如默认也会启用。取消勾选只留档。可用旧实验的 best.yaml 恢复该股票配置，移走专属 YAML 则恢复内置默认。
+- **自动读取**。两个预测入口共用参数读取逻辑。专属配置仅在实际数据截止日不早于优化结束日时生效。54 周回测若从更早日期开始，则整段采用内置配置。专属预测保存在 `output/<代码>/optimized/<运行编号>/`。专属参数和运行目录仅在本地保存。
+
+以下示例在快速开始的 PowerShell 环境执行，移除 `--no-apply` 即可启用新参数。
+
+```powershell
+& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
+```
 
 ## 脚本使用指南
 
