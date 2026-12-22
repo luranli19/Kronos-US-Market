@@ -13,7 +13,7 @@ def gui():
     import pandas as pd
 
     root=tk.Tk()
-    root.title('Kronos · 美股参数优化')
+    root.title('Kronos · US Equity Optimization')
     panel=ttk.Frame(root,padding=18)
     panel.grid(sticky='nsew')
     panel.columnconfigure(1,weight=1)
@@ -29,23 +29,23 @@ def gui():
         widget=(ttk.Combobox(panel,textvariable=v,values=options,state='readonly')
                 if options else ttk.Entry(panel,textvariable=v))
         widget.grid(row=row,column=1,sticky='ew',pady=3)
-    ttk.Label(panel,text='日线预测  /  日期格式 MM/DD/YYYY 或 YYYY-MM-DD',font=('Microsoft YaHei',11,'bold')).grid(row=0,columnspan=2,pady=6)
-    field('ticker','股票代码','SPY')
-    field('model','模型','Kronos-mini',['Auto',*MODELS])
-    field('start','优化开始',ago(18))
-    field('end','优化结束',ago(6))
-    field('test_start','独立回测开始',(today-pd.DateOffset(months=6)).strftime('%m/%d/%Y'))
-    field('test_end','独立回测结束',ago(0))
-    windows={'固定区间':0,'滚动 3 个月':3,'滚动 6 个月':6,'滚动 12 个月':12,'滚动 36 个月':36}
-    field('months','优化窗口（每月移动）','固定区间',list(windows))
-    field('stride','每隔几个交易日取样','5')
-    field('trials','优化次数（1–100）','30')
-    field('device','计算设备','auto',['auto','cuda','cpu'])
+    ttk.Label(panel,text='Daily forecasts  ·  Dates in MM/DD/YYYY or YYYY-MM-DD',font=('Segoe UI',11,'bold')).grid(row=0,columnspan=2,pady=6)
+    field('ticker','Ticker','SPY')
+    field('model','Model','Kronos-mini',['Auto',*MODELS])
+    field('start','Optimization start',ago(18))
+    field('end','Optimization end',ago(6))
+    field('test_start','Backtest start',(today-pd.DateOffset(months=6)).strftime('%m/%d/%Y'))
+    field('test_end','Backtest end',ago(0))
+    windows={'Fixed period':0,'Rolling 3 months':3,'Rolling 6 months':6,'Rolling 12 months':12,'Rolling 36 months':36}
+    field('months','Window (monthly steps)','Fixed period',list(windows))
+    field('stride','Sample every N sessions','5')
+    field('trials','Trials (1–100)','30')
+    field('device','Device','auto',['auto','cuda','cpu'])
     offline=tk.BooleanVar(value=False)
     apply=tk.BooleanVar(value=True)
-    ttk.Checkbutton(panel,text='离线使用本地行情和权重',variable=offline).grid(row=11,columnspan=2,sticky='w')
-    ttk.Checkbutton(panel,text='完成后自动启用该股票的优化参数（即使回测弱于默认值）',variable=apply).grid(row=12,columnspan=2,sticky='w')
-    status=tk.StringVar(value='Auto 模式在三个模型间分配总次数，至少需要 3 次。')
+    ttk.Checkbutton(panel,text='Use local data and weights only',variable=offline).grid(row=11,columnspan=2,sticky='w')
+    ttk.Checkbutton(panel,text='Apply the best settings even if they underperform the default in backtesting',variable=apply).grid(row=12,columnspan=2,sticky='w')
+    status=tk.StringVar(value='Auto splits the trial budget across three models. Use at least 3 trials.')
     ttk.Label(panel,textvariable=status,wraplength=450).grid(row=13,columnspan=2,sticky='w',pady=8)
     messages=queue.Queue()
     def worker(kwargs):
@@ -62,9 +62,9 @@ def gui():
             if kind!='progress':
                 button.config(state='normal')
                 if kind=='error':
-                    messagebox.showerror('未完成',msg,parent=root)
+                    messagebox.showerror('Optimization failed',msg,parent=root)
                 else:
-                    messagebox.showinfo('优化完成',msg,parent=root)
+                    messagebox.showinfo('Optimization complete',msg,parent=root)
                 return
         root.after(150,poll)
     def run():
@@ -74,13 +74,13 @@ def gui():
             for k in ('stride','trials'):
                 kw[k]=int(kw[k])
         except ValueError:
-            messagebox.showerror('输入错误','优化次数和取样间隔必须是整数。',parent=root)
+            messagebox.showerror('Invalid input','Enter whole numbers for trials and sampling interval.',parent=root)
             return
         button.config(state='disabled')
-        status.set('准备中…')
+        status.set('Preparing...')
         threading.Thread(target=worker,args=(kw,),daemon=True).start()
         root.after(150,poll)
-    button=ttk.Button(panel,text='开始优化与独立回测',command=run)
+    button=ttk.Button(panel,text='Run optimization and backtest',command=run)
     button.grid(row=14,columnspan=2,sticky='ew')
     root.mainloop()
 

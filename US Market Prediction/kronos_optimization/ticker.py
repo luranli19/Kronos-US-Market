@@ -26,16 +26,16 @@ def plan(dates, start, end, test_start, test_end, months, stride, warmup):
     """Select forecast origins whose entire 15-session target fits inside each interval."""
     start, end, test_start, test_end = map(pd.Timestamp, (start, end, test_start, test_end))
     if not start < end < test_start < test_end:
-        raise ValueError('优化结束日必须早于独立回测开始日，且每段起始日须早于结束日。')
+        raise ValueError('Each period must start before it ends. Optimization must finish before the backtest begins.')
     if stride < 1 or months not in (0, 3, 6, 12, 36):
-        raise ValueError('请检查窗口长度和采样间隔。')
+        raise ValueError('Check the window length and sampling interval.')
 
     def indices(a,b):
         pos = np.flatnonzero((dates >= a) & (dates <= b))
         eligible = pos[:-15]
         chosen = eligible[eligible >= warmup-1][::stride]
         if len(chosen)<2:
-            raise ValueError(f'{a.date()} 至 {b.date()} 可用预测点不足。请扩大日期范围或减小间隔。')
+            raise ValueError(f'Too few forecast dates from {a.date()} to {b.date()}. Widen the date range or shorten the sampling interval.')
         return chosen
 
     windows = []
@@ -46,7 +46,7 @@ def plan(dates, start, end, test_start, test_end, months, stride, warmup):
             left = right + pd.Timedelta(days=1) - pd.DateOffset(months=months)
             if left < start:
                 if not windows and (start-left).days > 3:
-                    raise ValueError('优化区间短于滚动窗口，请选择更短的窗口。')
+                    raise ValueError('The rolling window exceeds the optimization period. Choose a shorter window.')
                 if windows:
                     break
                 left = start
@@ -61,9 +61,9 @@ def candidates(model, trials):
     space = SETTINGS['search_space']
     names = MODELS if model=='Auto' else [model]
     if not 1<=trials<=100 or any(m not in MODELS for m in names):
-        raise ValueError('请选择有效模型，优化次数为 1–100。')
+        raise ValueError('Select a valid model and enter 1 to 100 trials.')
     if trials<len(names):
-        raise ValueError('Auto 模式至少需要 3 次试验，以覆盖三个模型。')
+        raise ValueError('Auto needs at least 3 trials to cover all three models.')
     filters = [(0,q) for q in space['top_p']] + [(k,1.) for k in space['top_k'] if k]
     pool = list(itertools.product([16,32,64,128],space['temperature'],filters))
     random.Random(42).shuffle(pool)
@@ -106,29 +106,29 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
              device='auto',offline=False,apply=True,notify=print,root=HOME):
     ticker = ticker.strip().upper()
     if not re.fullmatch(r'[A-Z0-9]+(?:[-.][A-Z0-9]+)*',ticker) or re.match(r'^(CON|NUL|PRN|AUX|COM[1-9]|LPT[1-9])(\.|$)',ticker):
-        raise ValueError('请输入有效的股票代码。')
+        raise ValueError('Enter a valid ticker symbol.')
     dates = [parse_date(s) for s in (start,end,test_start,test_end)]
     if not dates[0]<dates[1]<dates[2]<dates[3]:
-        raise ValueError('日期必须依次递增，优化期和回测期不可重叠。')
+        raise ValueError('Enter the four dates in increasing order. The two periods must be separate.')
     if stride < 1:
-        raise ValueError("取样间隔必须大于零。")
+        raise ValueError("The sampling interval must be positive.")
     pool = list(candidates(model,trials))
     if device=='auto':
         device='cuda' if torch.cuda.is_available() else 'cpu'
     if device not in ('cuda','cpu') or (device=='cuda' and not torch.cuda.is_available()):
-        raise ValueError('设备不可用，请检查 CUDA 或选择 CPU。')
-    notify(f'{ticker} · {device} · 加载日线')
+        raise ValueError('Device unavailable. Check CUDA or select CPU.')
+    notify(f'{ticker} · {device} · Loading daily bars')
     data,schedule=load_history(ticker,offline=offline,lookback=64,as_of=dates[-1])
     expected=schedule.index[schedule.index<=pd.Timestamp(dates[-1])]
     if data.index[-1]!=expected[-1]:
-        raise ValueError(f'回测截止日行情未齐，最近有效收盘日为 {data.index[-1].date()}，请调整结束日。')
+        raise ValueError(f'Daily data is incomplete. The last valid close is {data.index[-1].date()}. Choose an earlier backtest end date.')
     if data.index[0]>pd.Timestamp(dates[0])+pd.Timedelta(days=6):
-        raise ValueError(f'历史数据从 {data.index[0].date()} 开始，请调整优化开始日。')
+        raise ValueError(f'History starts on {data.index[0].date()}. Choose a later optimization start date.')
     windows,test=plan(data.index,*dates,months,stride,128)
     idx=np.unique(np.concatenate([v for _,_,v in windows]))
     out=root/'optimization_results'/'tickers'/ticker/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     out.mkdir(parents=True)
-    notify(f'{len(windows)} 个窗口，{len(idx)} 个优化点，{len(test)} 个独立回测点。结果目录 {out}')
+    notify(f'Windows {len(windows)} · Optimization dates {len(idx)} · Backtest dates {len(test)}\nResults in {out}')
     close=data.close.to_numpy()
     def actual(i):
         return close[i[:,None]+np.arange(1,16)]/close[i,None]-1
@@ -160,7 +160,7 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
     doc=dict(ticker=ticker,optimized_through=str(dates[1]),run=out.name,parameters=p,
              optimization_loss=best['loss'],trial=best['trial'])
     save_profile(out/'best.yaml',doc)
-    notify('参数已冻结，正在进行独立回测…')
+    notify('Parameters locked. Running the held-out backtest...')
     default=load_parameters('spy_optimized' if ticker=='SPY' else 'us_general')
     truth=actual(test)
     forecasts={'optimized':forecast(data,test,p,device,offline),
@@ -176,8 +176,8 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
     write(out/'scores.json',summary)
     if apply:
         save_profile(root/'configs'/'optimized'/f'{ticker}.yaml',doc)
-    message=(f"{ticker} · {p['model']} · 回看 {p['lookback']} · T {p['temperature']} · k {p['top_k']} · p {p['top_p']}\n"
-             f"回测损失（越低越好）  优化 {summary['optimized']:.4f}  默认 {summary['default']:.4f}  零收益 1.0000\n"
-             + ('已启用股票专属参数' if apply else '仅保存本次实验，未修改预测参数')+f'\n{out}')
+    message=(f"{ticker} · {p['model']} · Lookback {p['lookback']} · T {p['temperature']} · k {p['top_k']} · p {p['top_p']}\n"
+             f"Backtest loss (lower is better)\nOptimized {summary['optimized']:.4f}  Default {summary['default']:.4f}  Zero return 1.0000\n"
+             + ('Ticker profile activated.' if apply else 'Results saved. Active forecast settings are unchanged.')+f'\n{out}')
     notify(message)
     return out,message

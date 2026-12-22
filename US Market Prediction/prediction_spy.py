@@ -93,14 +93,14 @@ def choose_date(ticker):
     try:
         while True:
             value = simpledialog.askstring(
-                f"{ticker} 预测日期", "请输入美东日期 (MM/DD/YYYY)\n预测该日期之后的 15 个交易日",
+                f"{ticker} forecast date", "Enter a date in New York time (MM/DD/YYYY or YYYY-MM-DD).\nThe forecast covers the next 15 trading sessions after that date.",
                 initialvalue=pd.Timestamp.now(tz="America/New_York").strftime("%m/%d/%Y"), parent=root)
             if value is None:
                 return None
             try:
                 return parse_date(value)
             except argparse.ArgumentTypeError as exc:
-                messagebox.showerror("日期无效", str(exc), parent=root)
+                messagebox.showerror("Invalid date", str(exc), parent=root)
     finally:
         root.destroy()
 

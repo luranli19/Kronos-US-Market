@@ -1,5 +1,197 @@
 # Kronos US Market
 
+[English](#english) · [中文版](#chinese)
+
+<a id="english"></a>
+
+## English
+
+Forecast SPY or another US equity for the next 15 NYSE sessions with pretrained Kronos models. The project includes a 54-week backtest, per-ticker parameter optimization, and comparisons of Mini, Small and Base. Forecasts are for research only.
+
+| Goal | Open in PyCharm |
+|---|---|
+| Forecast SPY | [prediction_spy.py](US%20Market%20Prediction/prediction_spy.py) |
+| Forecast a stock or ETF | [prediction_equity.py](US%20Market%20Prediction/prediction_equity.py) |
+| Optimize one ticker and evaluate it on later dates | [parameter_optimization.py](US%20Market%20Prediction/parameter_optimization.py) |
+
+### Quick start
+
+Open PowerShell in the repository root. Use Python 3.12 or a later compatible version with Tk installed. For NVIDIA acceleration, install a compatible CUDA build of PyTorch in the virtual environment before installing the remaining dependencies. See the [PyTorch installer](https://pytorch.org/get-started/locally/). The prediction apps detect the GPU automatically. Use `--device cpu` to run on CPU.
+
+```powershell
+python -m venv .venv
+$py = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+& $py -m pip install -r requirements.txt
+Set-Location "US Market Prediction"
+& $py prediction_spy.py
+& $py prediction_equity.py
+```
+
+In PyCharm, select the virtual environment's Python interpreter. The equity app asks for a ticker first. Both apps accept a New York date in MM/DD/YYYY or YYYY-MM-DD format, up to today. They use the saved settings immediately and run the weekly backtest by default. To generate only the forecast, run either example in the same PowerShell session.
+
+```powershell
+& $py prediction_spy.py --forecast-only --no-show
+& $py prediction_equity.py NVDA --as-of 2026-12-16 --forecast-only --no-show
+```
+
+The first online run downloads daily bars from Yahoo Finance and pinned weights from Hugging Face. The forecast begins on the first trading session after the requested date. If the market is open or the latest close is missing, the model projects intervening sessions from the last valid close and displays the requested 15 sessions. Prices are total-return equivalents anchored to the last observed quote. Historical data can change with vendor revisions.
+
+### Project structure
+
+The upstream model lives in `model/`. All application scripts and research tools live in [US Market Prediction](US%20Market%20Prediction/).
+
+```text
+Kronos-US-Market/
+├── model/                         # Upstream Kronos implementation
+│   ├── __init__.py                # Export the model classes and resolve names
+│   ├── kronos.py                  # Tokenizer, prediction model, sampling and batch inference
+│   └── module.py                  # Quantization, time embeddings, attention and Transformer layers
+├── US Market Prediction/          # US market applications and research
+│   ├── parameter_optimization.py   # Per-ticker optimization form and CLI
+│   ├── prediction_spy.py          # SPY entry point, shared forecasts, weekly backtests and plotting
+│   ├── prediction_equity.py       # Ticker prompt and shared equity forecast workflow
+│   ├── configs/                    # Inference profiles and research settings
+│   │   ├── kronos_spy_optimized.yaml  # Built-in SPY parameters
+│   │   ├── kronos_us_general.yaml     # Built-in parameters for other tickers
+│   │   └── kronos_optimization.yaml   # Search grid, date splits, seeds, assets and budgets
+│   ├── kronos_optimization/       # Optimization and evaluation package
+│   │   ├── __init__.py            # Python package marker
+│   │   ├── data.py                # Trading calendar, daily bars, distributions and volume
+│   │   ├── engine.py              # Weights, context windows, inference and caching
+│   │   ├── ticker.py              # Per-ticker search, rolling windows, backtesting and profiles
+│   │   ├── stages.py              # Metrics and six sensitivity studies
+│   │   ├── study.py               # Optuna, cross-asset validation and frozen parameters
+│   │   ├── evaluation.py          # Benchmarks, market regimes, holdout and forward forecasts
+│   │   └── visualization.py       # Generate 13 study charts
+│   ├── research/                  # Archived experiment summaries
+│   │   ├── 383f03552b36/          # Initial trials, parameters and evaluation metrics
+│   │   └── checkpoint_comparison/ # 150 trials, finalist scores, frozen parameters and figure
+│   ├── prepare_research.py        # Fetch pinned weights and missing historical data
+│   ├── run_kronos_optimization.py # Run individual research stages with --mode
+│   ├── compare_checkpoints.py     # Test 50 settings each for Mini, Small and Base
+│   ├── checkpoint_report.py       # Replay frozen choices and generate comparison reports
+│   ├── checkpoint_forward.py      # Archive before market open and score mature forecasts
+│   ├── verify_optimization.py     # Verify study outputs and holdout results
+│   ├── verify_checkpoints.py      # Recompute screening, finalist and replay scores
+│   ├── test_ticker_optimization.py # Test rolling dates, model coverage, profile isolation and leakage
+│   ├── test_optimization.py       # Test label boundaries, data leakage, metrics and sampling
+│   └── test_prediction_history.py # Test date input, exchange holidays and missing bars
+├── README.md                      # Project documentation and commands
+├── requirements.txt               # Python dependencies
+├── .gitignore                     # Exclude local environments, data, weights, caches and outputs
+└── LICENSE                        # Upstream MIT license
+```
+
+### Optimize a ticker
+
+Launch `parameter_optimization.py` without arguments for the English form. Enter a ticker, model, optimization and backtest dates, sampling interval, trial count and device. Use completed sessions. Offline data must cover the last trading session through the backtest end date.
+
+1. **Choose a budget.** Choose Mini, Small or Base for 1–100 trials. Auto distributes at least three trials across all three models. A fixed random seed samples distinct settings for lookback (16, 32, 64 or 128), temperature and either top-k or top-p. Each setting uses 20 paths and two seeds.
+2. **Set the window.** Use a fixed period or a rolling window of 3, 6, 12 or 36 months. Windows step back monthly from the optimization end date. For example, January through June with a three-month window gives January–March, February–April, March–May and April–June. The lowest mean loss across windows wins. Overlapping windows share observations. Each run is manual.
+3. **Reserve later dates.** The backtest must begin after optimization ends. Each period reserves its last 15 sessions for labels. Provide 128 bars of history before the first forecast and at least two eligible forecast dates per window. The program locks the winner before comparing it with the built-in profile and a zero-return baseline. Lower loss is better. The baseline scores 1. Repeatedly inspecting the same dates makes the comparison exploratory.
+4. **Review the results.** Open `optimization_results/tickers/<ticker>/<run>/`. The files `windows.csv`, `window_winners.csv` and `trials.csv` document selection. The winning parameters are in `best.yaml`. Read `backtest.csv` and `scores.json` for the later evaluation.
+5. **Decide whether to activate.** The Apply checkbox is selected by default. A successful run replaces `configs/optimized/<ticker>.yaml` even if the winner trails the default in backtesting. Clear the checkbox or use `--no-apply` to keep the current profile. Restore an earlier run by copying its `best.yaml` to the ticker profile path. Move the ticker file aside to restore the built-in default.
+
+The prediction apps use a ticker profile only when the last observed date is on or after its optimization end date. If the weekly comparison starts earlier, the built-in profile applies throughout that comparison. Ticker-specific forecasts go to `output/<ticker>/optimized/<run>/`. Profiles and run folders stay local.
+
+This example evaluates NVDA without changing its active settings.
+
+```powershell
+& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
+```
+
+### Script guide
+
+**Daily forecasts.** `prediction_spy.py` validates consecutive bars, selects the profile, loads the checkpoint and tokenizer, and produces CSV and PNG files. `prediction_equity.py` reuses that workflow and selects the SPY profile when the ticker is SPY. Built-in outputs go to `output/SPY/spy_optimized/` or `output/<ticker>/us_general/`. Dated runs add `as_of/YYYY-MM-DD/`. In the CSV, `requested_date` is your input and `last_observed` identifies the closing price used.
+
+| Flag | Effect |
+|---|---|
+| `--forecast-only` | Skip the weekly backtest. |
+| `--backtest` | Run only the 54-week backtest. |
+| `--offline` | Use cached bars and weights only. |
+| `--no-show` | Save files without opening windows. Supply the ticker for equities. |
+| `--as-of` | Set the date explicitly, including for noninteractive forecasts. |
+
+**Research workflow.** The general study and three-model comparison are separate from the ticker optimizer.
+
+| Script | When to use it and what it produces |
+|---|---|
+| `prepare_research.py` | Downloads three checkpoints and two tokenizers. Adds missing Parquet files for SPY through December 11, 2026 and 15 other assets through September 30, 2025. Existing files are skipped. |
+| `run_kronos_optimization.py` | Select a stage with `--mode`. Audit checks devices and weights. Smoke-test runs two forecasts. Sensitivity screens parameters. Optimize selects and freezes profiles. Holdout evaluates them. Predict and visualize produce the forecast and figures. |
+| `compare_checkpoints.py` | Screens each model on 12 dates with two seeds, then retests its top three settings on 24 dates with five seeds. Writes `trials.csv`, `confirmation.csv` and `frozen.json`. |
+| `checkpoint_report.py` | Called by the comparison script. Replays the frozen models, the built-in SPY configuration and zero return on matched dates. Writes `exploratory.csv`, `summary.csv` and `comparison.png`. |
+| `checkpoint_forward.py` | Archives predictions before the next session opens. With `--score`, scores only forecasts with all 15 outcomes. Missed openings cannot be backfilled. |
+
+**How the modules work together.** In `kronos_optimization/`, `data.py` aligns completed sessions and reinvests distributions on ex-dates. `engine.py` pairs historical windows with future timestamps, matches tokenizers and caches predictions by data, code, settings and seed. `ticker.py` handles manual per-symbol searches. The general study uses `stages.py` to screen sample count, lookback, temperature, top-p, checkpoint and top-k. It averages normalized squared losses at 1, 3, 5, 10 and 15 sessions.
+
+`study.py` persists Optuna trials in SQLite. It selects the SPY candidate on SPY and the general candidate on mean loss across 15 auxiliary assets. Study outputs stay separate from the active YAML profiles. `evaluation.py` compares historical mean, momentum, zero return and model forecasts on overlapping and disjoint intervals. `visualization.py` writes charts for parameter sensitivity, cost, horizons and regimes.
+
+**Checks and files.** Run the three test modules with pytest. Two data-dependent checks skip when the SPY snapshot is missing. Run `verify_optimization.py` after generating the study forecasts and charts to recompute losses and check selections, holdout locks, dates and caches. Run `verify_checkpoints.py` after model comparison to verify all 150 screening trials, nine finalists, timestamps, the freeze and replay scores.
+
+| Directory under `US Market Prediction/` | Contents |
+|---|---|
+| `output/` | Daily app forecasts and weekly backtests |
+| `optimization_data/` | Local historical snapshots |
+| `optimization_cache/` | Prediction arrays and inference manifests |
+| `optimization_results/<study>/` | Search database, metrics, frozen settings and figures |
+| `optimization_results/checkpoint_comparison/` | Comparison outputs and dated archives under `forward/` |
+| `research/` | Selected reports distributed with this repository |
+
+### Defaults and evidence
+
+| Profile | Model | Lookback | Temperature | Top-k | Paths |
+|---|---|---:|---:|---:|---:|
+| SPY | Mini | 64 | 1.2 | 50 | 20 |
+| Other equities | Mini | 64 | 1.0 | 50 | 20 |
+
+Positive top-k bypasses top-p. The [150-trial study](US%20Market%20Prediction/research/checkpoint_comparison/summary.csv) preserved its winners separately. All three scored worse than zero return in the April–December 2026 exploratory replay. Prospective performance remains unverified.
+
+![Comparison of three checkpoints](US%20Market%20Prediction/research/checkpoint_comparison/comparison.png)
+
+The [earlier study](US%20Market%20Prediction/research/383f03552b36/) includes validation, holdout, model comparison and trial summaries. Weights, raw quotes and caches are excluded. Reproduction requires local runs, and updated data may produce different results.
+
+### Research commands
+
+Continue in the same PowerShell session and directory. Skip this section for daily forecasts. Prepare the inputs once, then run the general study in order. Keep holdout results separate from parameter selection.
+
+```powershell
+& $py prepare_research.py
+& $py -m pytest -q
+& $py run_kronos_optimization.py --mode audit
+& $py run_kronos_optimization.py --mode sensitivity --resume
+& $py run_kronos_optimization.py --mode optimize --trials 30 --resume
+& $py run_kronos_optimization.py --mode holdout
+& $py run_kronos_optimization.py --mode predict
+& $py run_kronos_optimization.py --mode visualize
+& $py verify_optimization.py
+```
+
+The three-model comparison requires CUDA and can run separately after data preparation.
+
+```powershell
+& $py compare_checkpoints.py
+& $py verify_checkpoints.py
+```
+
+Refresh the local SPY snapshot before archiving. Both commands are manual.
+
+```powershell
+& $py checkpoint_forward.py
+& $py checkpoint_forward.py --score
+```
+
+### Attribution
+
+The model code comes from [ShiYu's Kronos](https://github.com/shiyu-coder/Kronos/tree/67b630e67f6a18c9e9be918d9b4337c960db1e9a) under the original [MIT license](LICENSE). NeoQuasar checkpoint revisions are pinned in `kronos_optimization/engine.py`. Observe the terms of the weight and market data providers.
+
+---
+
+<a id="chinese"></a>
+
+## 中文版
+
+[返回英文版](#english)
+
 使用 Kronos 预训练模型预测 SPY 和美股未来 15 个交易日的走势。支持按日期回看、54 周滚动回测、参数搜索与模型对比。预测仅用于研究。
 
 [US Market Prediction](US%20Market%20Prediction/) 集中了预测入口、研究代码、参数配置、测试和实验结果。根目录的 model 保留上游模型实现。
@@ -63,7 +255,7 @@ Set-Location "US Market Prediction"
 & $py prediction_equity.py
 ```
 
-在 PyCharm 中选择新环境的解释器后直接运行上述两个文件。个股入口先询问代码，两个入口都会询问美东日期。可输入 12/16/2026 或 2026-12-16。输入日期不得晚于美东当天。默认也执行周回测。只生成预测可使用以下命令。
+界面和提示统一使用英文。在 PyCharm 中选择新环境的解释器后直接运行上述两个文件。个股入口先询问代码，两个入口都会询问美东日期。可输入 12/16/2026 或 2026-12-16。输入日期不得晚于美东当天。默认也执行周回测。只生成预测可使用以下命令。
 
 ```powershell
 & $py prediction_spy.py --forecast-only --no-show
@@ -74,7 +266,7 @@ Set-Location "US Market Prediction"
 
 ## 按股票优化参数
 
-在 PyCharm 直接运行 [parameter_optimization.py](US%20Market%20Prediction/parameter_optimization.py) 打开中文弹窗。选择股票、模型、优化和回测日期、取样间隔、优化次数、计算设备。可选本地离线行情。联网模式按股票请求日线；离线快照必须覆盖回测截止时最近一个交易日。日期按美东计算，建议选已收盘且数据完整的日期。
+在 PyCharm 直接运行 [parameter_optimization.py](US%20Market%20Prediction/parameter_optimization.py) 打开英文弹窗。选择股票、模型、优化和回测日期、取样间隔、优化次数、计算设备。可选本地离线行情。联网模式按股票请求日线。离线快照必须覆盖回测截止时最近一个交易日。日期按美东计算，建议选已收盘且数据完整的日期。
 
 - **模型和预算**。固定 Mini、Small 或 Base 时可设 1–100 次。Auto 将至少 3 次的总预算轮流分给三个模型。使用固定随机种子无放回抽取回看长度（16、32、64、128）、温度和 top-k 或 top-p 组合。每组使用 20 条路径、两个种子。较长区间或 Base 模型可能需要较长时间。
 - **滚动优化**。可用固定区间，或选择 3、6、12、36 个月窗口。以优化结束日为锚点逐月回移。例如 1–6 月的 3 个月窗口覆盖 1–3、2–4、3–5 和 4–6 月。各窗口单独计分，按平均损失最低选出一组固定参数。重叠窗口共享日期，不能当成独立样本。每次手动运行重新计算，不会自动定时重训。
