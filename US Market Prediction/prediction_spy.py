@@ -65,15 +65,85 @@ def ticker_parameters(profile, ticker, cutoff, root=None):
     return default_parameters(profile, cutoff)
 
 
-def validated_history(ticker, history, sessions, lookback):
-    """Keep the contiguous clean suffix without bridging gaps or inventing prices."""
+def checked_bars(history, sessions):
     fields = COLUMNS + ["dividends"]
-    if "capital gains" in history:
-        fields.append("capital gains")
+    fields.extend(c for c in ("capital gains", "stock splits") if c in history)
     bars = history.reindex(sessions)[fields].apply(pd.to_numeric, errors="coerce")
     prices = bars[COLUMNS[:4]]
     bad = (~np.isfinite(bars).all(axis=1) | (bars[COLUMNS] <= 0).any(axis=1)
            | (bars.high < prices.max(axis=1)) | (bars.low > prices.min(axis=1)))
+    return bars, bad
+
+
+def retry_gaps(ticker, history, sessions):
+    """Retry recent daily gaps once, requiring agreement on the surrounding bars."""
+    bars, bad = checked_bars(history, sessions)
+    # Limit retries to the longest built-in context, retaining earlier overlap for verification.
+    gaps = bad[bad].index.intersection(sessions[-128:])
+    if gaps.empty:
+        return history
+    window = sessions[max(0, sessions.get_loc(gaps[0]) - 4):sessions.get_loc(gaps[-1]) + 5]
+    print(f"{ticker}: retrying missing or invalid daily bars: {list(gaps.strftime('%Y-%m-%d'))}")
+    try:
+        raw = yf.Ticker(ticker).history(
+            start=window[0].date().isoformat(), end=(window[-1].date() + timedelta(days=1)).isoformat(),
+            interval="1d", auto_adjust=False, actions=True, keepna=True)
+    except Exception as exc:
+        print(f"WARNING: {ticker} daily retry failed: {exc}")
+        return history
+    if raw is None or raw.empty:
+        print(f"WARNING: {ticker} daily retry returned no rows.")
+        return history
+    fresh = normalize(raw)
+    if set(fresh.columns).intersection({"capital gains", "stock splits"}) - set(bars.columns):
+        print(f"WARNING: {ticker} retry rejected: inconsistent corporate action fields.")
+        return history
+    fresh = fresh.reindex(index=window, columns=bars.columns)
+    retry, invalid = checked_bars(fresh, window)
+    overlap = window[~bad.loc[window]]
+    if (overlap.empty or invalid.loc[overlap].any()
+            or (gaps[0] > sessions[0] and overlap[0] >= gaps[0])
+            or not np.array_equal(bars.loc[overlap, COLUMNS], retry.loc[overlap, COLUMNS])):
+        print(f"WARNING: {ticker} retry rejected: missing or inconsistent overlapping OHLC/volume.")
+        return history
+    added = gaps[~invalid.loc[gaps]]
+    if added.empty:
+        return history
+    print(f"{ticker}: recovered {list(added.strftime('%Y-%m-%d'))}")
+    return pd.concat([history.drop(index=added, errors="ignore"), retry.loc[added]]).sort_index()
+
+
+def forecast_history(ticker, history, sessions, profile):
+    """Select a complete block without crossing a gap or using a later profile."""
+    bars, bad = checked_bars(history, sessions)
+    valid = bars.index[~bad]
+    end = len(bars)
+    while end:
+        while end and bad.iloc[end - 1]:
+            end -= 1
+        if not end:
+            break
+        last = bars.index[end - 1]
+        params, selected = ticker_parameters(profile, ticker, last)
+        gaps = bars.index[:end][bad.iloc[:end]]
+        start = bars.index.get_loc(gaps[-1]) + 1 if len(gaps) else 0
+        if end - start >= params["lookback"]:
+            if end < len(bars):
+                missing = bars.index[end:][bad.iloc[end:]]
+                print(f"WARNING: {ticker} missing or invalid sessions {list(missing.strftime('%Y-%m-%d'))}; "
+                      f"last close used {last.date()}; unused valid bars "
+                      f"{list(valid[valid > last].strftime('%Y-%m-%d'))}; "
+                      f"projecting {len(bars) - end} extra completed session(s).")
+            return bars.iloc[start:end], params, selected
+        if not start:
+            break
+        end = start - 1
+    raise RuntimeError(f"{ticker}: no consecutive valid history long enough for the selected lookback.")
+
+
+def validated_history(ticker, history, sessions, lookback):
+    """Keep the contiguous clean suffix without bridging gaps or inventing prices."""
+    bars, bad = checked_bars(history, sessions)
     if bad.iloc[-1] and (~bad).any():
         last_valid = bars.index[~bad][-1]
         print(f"WARNING: {ticker} incomplete or invalid through {sessions[-1].date()}. "
@@ -124,7 +194,11 @@ def choose_date(ticker):
         root.destroy()
 
 
-def load_history(ticker, offline=False, lookback=64, as_of=None):
+def current_utc():
+    return pd.Timestamp.now(tz="UTC")
+
+
+def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_profile=None):
     if offline:
         cache = MARKET_DIR / "optimization_data" / f"{ticker}.parquet"
         if not cache.is_file():
@@ -133,12 +207,14 @@ def load_history(ticker, offline=False, lookback=64, as_of=None):
         print(f"Offline daily bars: {cache}")
     else:
         end = (as_of + timedelta(days=1)).isoformat() if as_of else None
-        history = yf.Ticker(ticker).history(start="2015-01-01", end=end, interval="1d", auto_adjust=False, actions=True)
+        history = yf.Ticker(ticker).history(
+            start="2015-01-01", end=end, interval="1d", auto_adjust=False, actions=True,
+            keepna=forecast_profile is not None)
     if history.empty:
         raise RuntimeError(f"No daily bars for {ticker}.")
     history = normalize(history).drop(columns=["adj close"], errors="ignore")
 
-    now = pd.Timestamp.now(tz="UTC")
+    now = current_utc()
     today = as_of or now.tz_convert("America/New_York").date()
     calendar = mcal.get_calendar("NYSE")
     schedule = calendar.schedule(
@@ -156,11 +232,22 @@ def load_history(ticker, offline=False, lookback=64, as_of=None):
             f"The exchange has completed sessions through {completed[-1].date()}."
         )
     sessions = completed[(completed >= latest_available[0]) & (completed <= last_bar)]
-    bars = validated_history(ticker, history, sessions, lookback)
+    if forecast_profile is None:
+        bars = validated_history(ticker, history, sessions, lookback)
+    else:
+        sessions = completed[completed >= latest_available[0]]
+        history = history.loc[history.index.isin(sessions)]
+        if not offline:
+            history = retry_gaps(ticker, history, sessions)
+        bars, params, selected = forecast_history(ticker, history, sessions, forecast_profile)
+        cutoff = pd.Timestamp(as_of) if as_of else completed[-1]
+        daily = forecast_sessions(schedule.index, bars.index[-1], cutoff)
     # Use the study's causal total-return index. Keep the units for display.
     data = adjusted(bars)
     data["quote"] = bars.close
     data["volume_scale"] = bars.volume.iloc[0] / 1e6
+    if forecast_profile is not None:
+        return data, schedule, params, selected, cutoff, daily
     return data, schedule
 
 
@@ -431,16 +518,14 @@ def main(equity_output=None, profile="us_general"):
     if ticker == "SPY":
         profile = "spy_optimized"
     print(f"Loading completed daily bars for {ticker}.")
-    history, schedule = load_history(ticker, offline=args.offline, lookback=16, as_of=args.as_of)
-    cutoff = pd.Timestamp(args.as_of) if args.as_of else history.index[-1]
-    params, selected = ticker_parameters(profile, ticker, history.index[-1])
+    history, schedule, params, selected, cutoff, daily = load_history(
+        ticker, offline=args.offline, as_of=args.as_of, forecast_profile=profile)
     output_dir = output_dir / selected
     if args.as_of:
         output_dir = output_dir / "as_of" / args.as_of.isoformat()
     if args.offline:
         output_dir = output_dir / "offline" / str(history.index[-1].date())
-    elif history.index[-1] < schedule.index[(schedule.market_close <= pd.Timestamp.now(tz="UTC")) &
-                                            (schedule.index <= (cutoff if args.as_of else schedule.index[-1]))][-1]:
+    elif len(daily) > DAILY_HORIZON:
         output_dir = output_dir / "stale" / str(history.index[-1].date())
     output_dir.mkdir(parents=True, exist_ok=True)
     file_prefix = ticker.lower()
@@ -485,7 +570,6 @@ def main(equity_output=None, profile="us_general"):
             if daily_params != params:
                 errors = None
     if not args.backtest:
-        daily = forecast_sessions(schedule.index, history.index[-1], cutoff)
         if len(daily) > DAILY_HORIZON:
             print(f"Projecting {len(daily)-DAILY_HORIZON} intervening session(s) before the displayed forecast.")
         save_forecast(

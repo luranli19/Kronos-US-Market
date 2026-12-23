@@ -34,7 +34,7 @@ In PyCharm, select the virtual environment's Python interpreter. The equity app 
 & $py prediction_equity.py NVDA --as-of 2026-12-16 --forecast-only --no-show
 ```
 
-The first online run downloads daily bars from Yahoo Finance and pinned weights from Hugging Face. The forecast begins on the first trading session after the requested date. If the market is open or the latest close is missing, the model projects intervening sessions from the last valid close and displays the requested 15 sessions. Prices are total-return equivalents anchored to the last observed quote. Historical data can change with vendor revisions.
+The first online run downloads daily bars from Yahoo Finance and pinned weights from Hugging Face. The forecast begins on the first trading session after the requested date. If the market is open or the latest close is missing, the model projects intervening sessions from the last valid close and displays the requested 15 sessions. Prices are total-return equivalents anchored to the last observed quote. Historical data can change with vendor revisions. Online forecasts retry recent gaps once and, if necessary, use the latest sufficiently long continuous block, reporting excluded bars and projecting intervening sessions without filling prices.
 
 ### Project structure
 
@@ -266,7 +266,7 @@ Set-Location "US Market Prediction"
 & $py prediction_equity.py NVDA --as-of 2026-12-16 --forecast-only --no-show
 ```
 
-首次使用需要联网获取 Yahoo Finance 日线和 Hugging Face 的固定版本权重。CSV 与图表保存到 output 下的股票和参数目录。预测从指定日期后的首个 NYSE 交易日开始。盘中或最新收盘价缺失时会从最后有效收盘日开始推算，跨过中间交易日，只展示目标区间。价格为按起点报价换算的总回报等价价格。复权使用当日分红，历史数据可能因供应商修订而改变。
+首次使用需要联网获取 Yahoo Finance 日线和 Hugging Face 的固定版本权重。CSV 与图表保存到 output 下的股票和参数目录。预测从指定日期后的首个 NYSE 交易日开始。盘中或最新收盘价缺失时会从最后有效收盘日开始推算，跨过中间交易日，只展示目标区间。价格为按起点报价换算的总回报等价价格。复权使用当日分红，历史数据可能因供应商修订而改变。 在线预测会对近期缺口补取一次，若仍缺失且后续行情不足，则回退到最近一段满足参数要求的连续行情，列出未使用的日线并推算中间交易日，不填造价格。
 
 ## 按股票优化参数
 
