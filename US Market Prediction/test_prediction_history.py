@@ -37,3 +37,29 @@ def test_missing_close_at_end_and_old_bad_row():
     assert pd.isna(bars.close.iloc[-1])
     with pytest.raises(RuntimeError, match="64 consecutive"):
         validate("TEST", bars.drop(dates[-5]), dates, 64)
+
+
+def test_daily_origins_do_not_overlap():
+    origins = app["daily_origins"](400)
+    assert len(origins) == 18 and origins[-1] + 15 == 399
+    assert all(b - a == 15 for a, b in zip(origins, origins[1:]))
+    assert app["daily_origins"](15) == []
+
+
+def test_daily_backtest_scores_against_unchanged_price(tmp_path, capsys):
+    dates = pd.bdate_range("2024-01-01", periods=400)
+    close = pd.Series([100 * 1.001 ** i for i in range(400)], index=dates)
+    history = pd.DataFrame({c: close for c in ("open", "high", "low", "close")})
+    history = history.assign(volume=1.0, quote=close, volume_scale=1.0)
+
+    class Flat:
+        def predict_batch(self, frames, _, targets, pred_len, **kwargs):
+            assert frames[0].index[-1] < targets[0].iloc[0]
+            last = frames[0].iloc[-1]
+            return [pd.DataFrame([dict(last, amount=1.0)] * pred_len, index=targets[0])]
+
+    params = dict(lookback=32, temperature=1.0, top_k=0, top_p=0.9, sample_count=1)
+    errors = app["backtest_daily"](Flat(), history, app["daily_origins"](400), tmp_path / "x.csv", "TEST", params)
+    assert errors.shape == (18, 15)
+    assert errors[15].iloc[0] == pytest.approx(1.001 ** 15 - 1)
+    assert "Average loss 1.000" in capsys.readouterr().out

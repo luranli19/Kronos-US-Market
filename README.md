@@ -90,14 +90,14 @@ Launch `parameter_optimization.py` without arguments for the English form. Enter
 2. **Set the window.** Use a fixed period or a rolling window of 3, 6, 12 or 36 months. Windows step back monthly from the optimization end date. For example, January through June with a three-month window gives January–March, February–April, March–May and April–June. The lowest mean loss across windows wins. Overlapping windows share observations. Each run is manual.
 3. **Reserve later dates.** The backtest must begin after optimization ends. Each period reserves its last 15 sessions for labels. Provide 128 bars of history before the first forecast and at least two eligible forecast dates per window. The program locks the winner before comparing it with the built-in profile and a zero-return baseline. Lower loss is better. The baseline scores 1. Repeatedly inspecting the same dates makes the comparison exploratory.
 4. **Review the results.** Open `optimization_results/tickers/<ticker>/<run>/`. The files `windows.csv`, `window_winners.csv` and `trials.csv` document selection. The winning parameters are in `best.yaml`. Read `backtest.csv` and `scores.json` for the later evaluation.
-5. **Decide whether to activate.** The Apply checkbox is selected by default. A successful run replaces `configs/optimized/<ticker>.yaml` even if the winner trails the default in backtesting. Clear the checkbox or use `--no-apply` to keep the current profile. Restore an earlier run by copying its `best.yaml` to the ticker profile path. Move the ticker file aside to restore the built-in default.
+5. **Decide whether to activate.** Results are only saved by default. Select the Apply checkbox or use `--apply` to replace `configs/optimized/<ticker>.yaml`. The summary warns when the winner fails to beat the default or an unchanged price. Restore an earlier run by copying its `best.yaml` to the ticker profile path. Move the ticker file aside to restore the built-in default.
 
-The prediction apps use a ticker profile only when the last observed date is on or after its optimization end date. If the weekly comparison starts earlier, the built-in profile applies throughout that comparison. Ticker-specific forecasts go to `output/<ticker>/optimized/<run>/`. Profiles and run folders stay local.
+The prediction apps use a ticker profile only when the last observed date is on or after its optimization end date. The built-in profiles were selected on data through 2025-09-30 and follow the same rule. For earlier origins the apps use the original untuned settings (`baseline` in `kronos_optimization.yaml`) and save under `untuned/`. Each backtest uses one set of settings that was available at its first origin. Ticker-specific forecasts go to `output/<ticker>/optimized/<run>/`. Profiles and run folders stay local.
 
-This example evaluates NVDA without changing its active settings.
+This example evaluates NVDA without changing its active settings. Add `--apply` to activate the winner.
 
 ```powershell
-& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
+& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10
 ```
 
 ### Script guide
@@ -107,7 +107,7 @@ This example evaluates NVDA without changing its active settings.
 | Flag | Effect |
 |---|---|
 | `--forecast-only` | Skip the weekly backtest. |
-| `--backtest` | Run only the 54-week backtest. |
+| `--backtest` | Run only the 54-week and 15-session backtests. |
 | `--offline` | Use cached bars and weights only. |
 | `--no-show` | Save files without opening windows. Supply the ticker for equities. |
 | `--as-of` | Set the date explicitly, including for noninteractive forecasts. |
@@ -143,6 +143,10 @@ This example evaluates NVDA without changing its active settings.
 |---|---|---:|---:|---:|---:|
 | SPY | Mini | 64 | 1.2 | 50 | 20 |
 | Other equities | Mini | 64 | 1.0 | 50 | 20 |
+
+The settings for other equities averaged a loss of 1.075 across 15 assets during selection, worse than an unchanged price (1.0). They have no held-out test on those assets. Check the 15-session backtest printed for each ticker before relying on a forecast.
+
+Unless `--forecast-only` is set, the prediction apps also score up to 18 past, non-overlapping 15-session forecasts against an unchanged price and save `<ticker>_15day_backtest.csv`. When the same settings make the forecast, `close_low` and `close_high` show the 10th to 90th percentile of those past errors. This is a rough range from a small sample.
 
 Positive top-k bypasses top-p. The [150-trial study](US%20Market%20Prediction/research/checkpoint_comparison/summary.csv) preserved its winners separately. All three scored worse than zero return in the April–December 2026 exploratory replay. Prospective performance remains unverified.
 
@@ -271,13 +275,13 @@ Set-Location "US Market Prediction"
 - **模型和预算**。固定 Mini、Small 或 Base 时可设 1–100 次。Auto 将至少 3 次的总预算轮流分给三个模型。使用固定随机种子无放回抽取回看长度（16、32、64、128）、温度和 top-k 或 top-p 组合。每组使用 20 条路径、两个种子。较长区间或 Base 模型可能需要较长时间。
 - **滚动优化**。可用固定区间，或选择 3、6、12、36 个月窗口。以优化结束日为锚点逐月回移。例如 1–6 月的 3 个月窗口覆盖 1–3、2–4、3–5 和 4–6 月。各窗口单独计分，按平均损失最低选出一组固定参数。重叠窗口共享日期，不能当成独立样本。每次手动运行重新计算，不会自动定时重训。
 - **独立回测**。回测开始日必须晚于优化结束日。每段末尾保留 15 个交易日用于验证真实结果。每个窗口至少需要两个有效预测点，优化前需要 128 根日线作为共同历史。先冻结参数，再比较新参数、内置默认和零收益基准（损失 1，越低越好）。对已查看的历史时期重复实验仍属于探索性评估。
-- **保存与启用**。每次实验都保存到 `optimization_results/tickers/<代码>/<运行编号>/`。查看 `windows.csv`、`window_winners.csv` 和 `trials.csv` 对照窗口与试验，`best.yaml` 保存当次最佳参数，`backtest.csv` 和 `scores.json` 保存回测。默认勾选启用后，成功结束即更新本机 `configs/optimized/<代码>.yaml`，即使独立回测不如默认也会启用。取消勾选只留档。可用旧实验的 best.yaml 恢复该股票配置，移走专属 YAML 则恢复内置默认。
-- **自动读取**。两个预测入口共用参数读取逻辑。专属配置仅在实际数据截止日不早于优化结束日时生效。54 周回测若从更早日期开始，则整段采用内置配置。专属预测保存在 `output/<代码>/optimized/<运行编号>/`。专属参数和运行目录仅在本地保存。
+- **保存与启用**。每次实验都保存到 `optimization_results/tickers/<代码>/<运行编号>/`。查看 `windows.csv`、`window_winners.csv` 和 `trials.csv` 对照窗口与试验，`best.yaml` 保存当次最佳参数，`backtest.csv` 和 `scores.json` 保存回测。默认只留档，不改变现用参数。勾选启用或添加 `--apply` 后才更新本机 `configs/optimized/<代码>.yaml`。新参数未优于默认或“价格不变”时，结果摘要会给出警告。可用旧实验的 best.yaml 恢复该股票配置，移走专属 YAML 则恢复内置默认。
+- **自动读取**。两个预测入口共用参数读取逻辑。专属配置仅在实际数据截止日不早于优化结束日时生效。内置配置用截至 2025-09-30 的数据选出，遵循同样规则。更早的预测起点改用未调参的原始设置（`kronos_optimization.yaml` 中的 `baseline`），结果保存在 `untuned/`。每项回测整段使用首个起点当时可用的同一组参数。专属预测保存在 `output/<代码>/optimized/<运行编号>/`。专属参数和运行目录仅在本地保存。
 
-以下示例在快速开始的 PowerShell 环境执行，移除 `--no-apply` 即可启用新参数。
+以下示例在快速开始的 PowerShell 环境执行，添加 `--apply` 才会启用新参数。
 
 ```powershell
-& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
+& $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10
 ```
 
 ## 脚本使用指南
@@ -289,7 +293,7 @@ Set-Location "US Market Prediction"
 | `prediction_spy.py` | 固定标的为 SPY。读取美东日期，校验连续日线，加载 SPY 参数，按 NYSE 日历推算未来交易日。 | 在 `output/SPY/spy_optimized/` 下保存预测和周回测的 CSV、PNG。 |
 | `prediction_equity.py` | 接受股票代码或弹窗输入，例如 NVDA。调用 SPY 脚本的共用函数。输入 SPY 时自动切换到 SPY 专用参数。 | 普通股票的结果位于 `output/<股票代码>/us_general/`。 |
 
-指定日期后，结果按 `as_of/YYYY-MM-DD/` 分目录保存。CSV 中的 `requested_date` 是用户指定的日期，`last_observed` 是实际使用的最后收盘日。盘中运行时两个日期可能不同。使用 `--offline` 时仅读取本地行情和权重。使用 `--backtest` 只运行 54 周回测。使用 `--no-show` 时不会弹窗，个股入口需传股票代码。
+指定日期后，结果按 `as_of/YYYY-MM-DD/` 分目录保存。CSV 中的 `requested_date` 是用户指定的日期，`last_observed` 是实际使用的最后收盘日。盘中运行时两个日期可能不同。使用 `--offline` 时仅读取本地行情和权重。使用 `--backtest` 只运行 54 周回测和 15 日回测。使用 `--no-show` 时不会弹窗，个股入口需传股票代码。
 
 ### 参数优化与模型比较
 
@@ -334,6 +338,10 @@ Set-Location "US Market Prediction"
 |---|---|---:|---:|---:|---:|
 | SPY | Mini | 64 | 1.2 | 50 | 20 |
 | 其他股票 | Mini | 64 | 1.0 | 50 | 20 |
+
+“其他股票”参数在选参时，15 个标的的平均损失为 1.075，不如“价格不变”（1.0），也没有在这些标的上做过留出测试。使用前请查看程序为该股票输出的 15 日回测。
+
+除非使用 `--forecast-only`，预测程序还会用最多 18 次互不重叠的历史 15 日预测与“价格不变”比较，并保存 `<代码>_15day_backtest.csv`。回测与预测使用同一组参数时，预测结果中的 `close_low` 和 `close_high` 给出历史误差第 10 至 90 百分位的范围。样本较少，仅供粗略参考。
 
 默认参数来自 configs 下的 YAML。正数 top-k 会跳过 top-p。保留原程序的默认配置。后续 150 次独立参数比较的优胜配置另存于 [研究结果](US%20Market%20Prediction/research/checkpoint_comparison/summary.csv)。三个候选模型在 2026 年 4 月至 12 月探索性回放中的归一化损失都高于零收益基准 1。模型优势尚未得到前瞻验证。
 

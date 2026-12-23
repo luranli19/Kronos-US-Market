@@ -1,4 +1,4 @@
-"""Backtest 54 weeks of SPY closes and forecast the next 15 trading sessions."""
+"""Backtest weekly and 15-session SPY forecasts, then forecast the next 15 trading sessions."""
 
 import argparse
 import re
@@ -21,6 +21,9 @@ from kronos_optimization.engine import REVISIONS, adjusted, normalize, predictor
 
 OUTPUT_DIR = MARKET_DIR / "output" / "SPY"
 DAILY_HORIZON = 15
+DAILY_ORIGINS = 18
+SCORED_HORIZONS = [1, 3, 5, 10, 15]
+UNTUNED = "untuned"
 COLUMNS = ["open", "high", "low", "close", "volume"]
 
 
@@ -29,6 +32,22 @@ def load_parameters(profile):
     params = yaml.safe_load(path.read_text(encoding="utf-8"))["parameters"]
     validate(params)
     return params
+
+
+def default_parameters(profile, cutoff):
+    """Return the built-in profile, or the original settings if it was selected on later data."""
+    doc = yaml.safe_load((MARKET_DIR / "configs" / f"kronos_{profile}.yaml").read_text(encoding="utf-8"))
+    selected_through = pd.Timestamp(doc["validation"][1])
+    if selected_through <= pd.Timestamp(cutoff):
+        if doc["objective"] >= 1:
+            print(f"WARNING: {profile} scored {doc['objective']:.3f} during selection, worse than an "
+                  "unchanged price (1.000), and has no held-out test on individual stocks.")
+        return load_parameters(profile), profile
+    print(f"Using the original untuned settings because {profile} was selected on data through "
+          f"{selected_through.date()}, after the forecast origin {pd.Timestamp(cutoff).date()}.")
+    study = yaml.safe_load((MARKET_DIR / "configs" / "kronos_optimization.yaml").read_text(encoding="utf-8"))
+    validate(study["baseline"])
+    return study["baseline"], UNTUNED
 
 
 def ticker_parameters(profile, ticker, cutoff, root=None):
@@ -42,8 +61,8 @@ def ticker_parameters(profile, ticker, cutoff, root=None):
             if not re.fullmatch(r"[0-9-]+", str(doc["run"])):
                 raise ValueError(f"Invalid run ID in {path}")
             return doc["parameters"], f"optimized/{doc['run']}"
-        print(f"Using default profile because {ticker} optimization ends after the forecast origin.")
-    return load_parameters(profile), profile
+        print(f"Skipping the {ticker} profile because its optimization ends after the forecast origin.")
+    return default_parameters(profile, cutoff)
 
 
 def validated_history(ticker, history, sessions, lookback):
@@ -220,8 +239,16 @@ def forecast_sessions(calendar, last, cutoff):
     return sessions
 
 
-def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, cutoff):
+def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, cutoff, errors=None):
     context, forecast = predict_sessions(predictor, history, sessions, params)
+    last_close = context.quote.iloc[-1]
+    forecast["baseline_close"] = last_close
+    if errors is not None:
+        # Errors are indexed by sessions since the last observed close. Steps past 15 stay empty.
+        steps = np.arange(1, len(forecast) + 1)
+        for name, q in [("close_low", 0.1), ("close_high", 0.9)]:
+            offset = errors.quantile(q).reindex(steps).to_numpy()
+            forecast[name] = forecast["close"] + last_close * offset
     forecast = forecast.loc[forecast.index > cutoff].copy()
     forecast["requested_date"] = cutoff.date()
     forecast["last_observed"] = context.index[-1].date()
@@ -229,7 +256,14 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     title = f"{ticker} · 15 sessions after {cutoff.date()} · last close {context.index[-1].date()}"
     print(f"\n{title}")
     print(f"Last complete {ticker} bar used: {context.index[-1].date()}")
-    print(forecast[COLUMNS].to_string(float_format=lambda value: f"{value:.2f}"))
+    shown = COLUMNS + [c for c in ("close_low", "close_high") if c in forecast]
+    print(forecast[shown].to_string(float_format=lambda value: f"{value:.2f}"))
+    print(f"Unchanged-price baseline: {last_close:.2f}")
+    if errors is None:
+        print("No error range: these settings were not checked by a 15-session backtest in this run.")
+    else:
+        print(f"close_low and close_high add the 10th to 90th percentile of {len(errors)} past errors. "
+              "This is a rough range from a small sample.")
 
     figure, axis = pyplot.subplots(figsize=(10, 5), layout="constrained")
     actual = context["quote"].tail(20)
@@ -237,6 +271,10 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     axis.plot(actual.index, actual, color="#263547", label="Actual close")
     axis.plot(projected.index, projected, color="#0079a8", linestyle="--", marker="o",
               markersize=4, label="Kronos total-return equivalent")
+    axis.axhline(last_close, color="#89939e", linewidth=0.8, linestyle=":", label="Unchanged price")
+    if errors is not None:
+        axis.fill_between(forecast.index, forecast["close_low"], forecast["close_high"],
+                          color="#0079a8", alpha=0.15, linewidth=0, label="10–90% of past errors")
     axis.axvline(actual.index[-1], color="#89939e", linewidth=0.8)
     axis.set(title=title, xlabel="Trading date", ylabel="Close ($)")
     axis.grid(axis="y", alpha=0.25)
@@ -249,6 +287,40 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     figure.savefig(chart, dpi=160)
     print(f"Saved {output.resolve()}")
     print(f"Saved {chart.resolve()}")
+
+
+def daily_origins(length):
+    """Latest non-overlapping origins whose 15 target sessions have all been observed."""
+    return list(range(length - 1 - DAILY_HORIZON, -1, -DAILY_HORIZON))[:DAILY_ORIGINS][::-1]
+
+
+def backtest_daily(predictor, history, origins, output, ticker, params):
+    """Score every step of past 15-session forecasts. Returns actual minus predicted returns."""
+    close = history.close.to_numpy()
+    rows = []
+    for i in origins:
+        future = history.index[i + 1:i + 1 + DAILY_HORIZON]
+        context, forecast = predict_sessions(predictor, history, future, params)
+        predicted = forecast["close"].to_numpy() / context.quote.iloc[-1] - 1
+        actual = close[i + 1:i + 1 + DAILY_HORIZON] / close[i] - 1
+        for h in range(DAILY_HORIZON):
+            rows.append(dict(origin=history.index[i], horizon=h + 1, session=future[h],
+                             predicted_return=predicted[h], actual_return=actual[h]))
+    results = pd.DataFrame(rows)
+    results["model_error"] = results.actual_return - results.predicted_return
+    results.to_csv(output, index=False)
+    mse = results.assign(model=results.model_error ** 2, zero=results.actual_return ** 2).groupby("horizon")[["model", "zero"]].mean()
+    table = pd.DataFrame({"Kronos RMSE %": 100 * mse.model ** 0.5, "Unchanged RMSE %": 100 * mse.zero ** 0.5,
+                          "loss": mse.model / mse.zero}).loc[SCORED_HORIZONS]
+    score = table.loss.mean()
+    print(f"\n{ticker} 15-session backtest: {len(origins)} non-overlapping forecasts, "
+          f"{history.index[origins[0]].date()} through {history.index[origins[-1] + DAILY_HORIZON].date()}")
+    print(table.to_string(float_format=lambda value: f"{value:.3f}"))
+    verdict = "better than" if score < 1 else "NOT better than"
+    print(f"Average loss {score:.3f} (unchanged price = 1.000): {verdict} an unchanged price. "
+          "Small sample, so treat differences with caution.")
+    print(f"Saved {output.resolve()}")
+    return results.pivot(index="origin", columns="horizon", values="model_error")
 
 
 def backtest_weekly(predictor, history, weeks, output, ticker, pyplot, params):
@@ -326,7 +398,7 @@ def main(equity_output=None, profile="us_general"):
     if equity_output is not None:
         parser.add_argument("ticker", nargs="?", help="Yahoo Finance ticker, such as AAPL or BRK-B.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--backtest", action="store_true", help="Run only the 54-week backtest.")
+    mode.add_argument("--backtest", action="store_true", help="Run only the 54-week and 15-session backtests.")
     mode.add_argument("--forecast-only", action="store_true", help="Run only the 15-session forecast.")
     parser.add_argument("--no-show", action="store_true", help="Save charts without opening windows.")
     parser.add_argument("--offline", action="store_true",
@@ -377,12 +449,11 @@ def main(equity_output=None, profile="us_general"):
     print(f"Kronos device: {predictor.device}")
     if not args.forecast_only:
         weeks = list(schedule.groupby(schedule.index.to_period("W-SUN")))
-        weekly_params = params
-        if selected != profile:
-            complete = [d for _, d in weeks if d.index[-1] <= history.index[-1]]
-            first = complete[-54].index[0] if len(complete) >= 54 else history.index[0]
-            weekly_params, weekly_name = ticker_parameters(profile, ticker, history.index[history.index < first][-1] if history.index[0] < first else first - pd.Timedelta(days=1))
-            print(f"Weekly comparison profile: {weekly_name}")
+        # Use settings that were already available at the first backtest origin.
+        complete = [d for _, d in weeks if d.index[-1] <= history.index[-1]]
+        first = complete[-54].index[0] if len(complete) >= 54 else history.index[0]
+        weekly_params, weekly_name = ticker_parameters(profile, ticker, history.index[history.index < first][-1] if history.index[0] < first else first - pd.Timedelta(days=1))
+        print(f"Weekly comparison profile: {weekly_name}")
         eligible = [dates for _, dates in weeks if dates.index[-1] <= history.index[-1]
                     and len(history) >= weekly_params["lookback"]
                     and dates.index[0] > history.index[weekly_params["lookback"] - 1]]
@@ -397,13 +468,29 @@ def main(equity_output=None, profile="us_general"):
                 history, weeks, output_dir / f"{file_prefix}_weekly_backtest.csv",
                 ticker, pyplot, weekly_params,
             )
+    errors = None
+    if not args.forecast_only:
+        origins = daily_origins(len(history))
+        if origins:
+            daily_params, daily_name = ticker_parameters(profile, ticker, history.index[origins[0]])
+            origins = [i for i in origins if i >= daily_params["lookback"] - 1]
+        if len(origins) < 10:
+            print(f"{ticker}: too little history for the 15-session backtest. Skipping it.")
+        else:
+            print(f"15-session comparison profile: {daily_name}")
+            errors = backtest_daily(
+                load_predictor(daily_params, predictor.device, args.offline) if daily_params["model"] != params["model"] else predictor,
+                history, origins, output_dir / f"{file_prefix}_15day_backtest.csv", ticker, daily_params,
+            )
+            if daily_params != params:
+                errors = None
     if not args.backtest:
         daily = forecast_sessions(schedule.index, history.index[-1], cutoff)
         if len(daily) > DAILY_HORIZON:
             print(f"Projecting {len(daily)-DAILY_HORIZON} intervening session(s) before the displayed forecast.")
         save_forecast(
             predictor, history, daily, output_dir / f"{file_prefix}_forecast.csv",
-            ticker, pyplot, params, cutoff,
+            ticker, pyplot, params, cutoff, errors,
         )
     if not args.no_show:
         pyplot.show()

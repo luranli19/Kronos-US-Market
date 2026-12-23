@@ -42,7 +42,7 @@ def gui():
     field('trials','Trials (1–100)','30')
     field('device','Device','auto',['auto','cuda','cpu'])
     offline=tk.BooleanVar(value=False)
-    apply=tk.BooleanVar(value=True)
+    apply=tk.BooleanVar(value=False)
     ttk.Checkbutton(panel,text='Use local data and weights only',variable=offline).grid(row=11,columnspan=2,sticky='w')
     ttk.Checkbutton(panel,text='Apply the best settings even if they underperform the default in backtesting',variable=apply).grid(row=12,columnspan=2,sticky='w')
     status=tk.StringVar(value='Auto splits the trial budget across three models. Use at least 3 trials.')
@@ -98,5 +98,6 @@ if __name__=='__main__':
         parser.add_argument('--trials',type=int,default=30)
         parser.add_argument('--device',default='auto',choices=['auto','cuda','cpu'])
         parser.add_argument('--offline',action='store_true')
-        parser.add_argument('--no-apply',dest='apply',action='store_false')
+        parser.add_argument('--apply',action=argparse.BooleanOptionalAction,default=False,
+                            help='Activate the best settings for this ticker. Off by default.')
         optimize(**vars(parser.parse_args()))

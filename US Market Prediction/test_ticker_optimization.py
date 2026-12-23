@@ -38,13 +38,31 @@ def test_profile_and_independence(tmp_path,monkeypatch):
         return np.full((2,len(idx),15),p['temperature']*.005)
     monkeypatch.setattr(opt,'forecast',fake)
     args=('NVDA','Kronos-small','01/01/2024','06/30/2024','07/01/2024','09/30/2024')
-    out,_=opt.optimize(*args,trials=3,device='cpu',root=tmp_path)
+    out,_=opt.optimize(*args,trials=3,device='cpu',root=tmp_path,apply=True)
     selected,profile=ticker_parameters('us_general','NVDA','2024-09-30',tmp_path)
     assert selected['model']=='Kronos-small' and profile.startswith('optimized/')
-    assert ticker_parameters('us_general','NVDA','2024-06-01',tmp_path)[1]=='us_general'
-    assert ticker_parameters('spy_optimized','SPY','2024-09-30',tmp_path)[1]=='spy_optimized'
+    assert ticker_parameters('us_general','NVDA','2024-06-01',tmp_path)[1]=='untuned'
+    assert ticker_parameters('spy_optimized','SPY','2024-09-30',tmp_path)[1]=='untuned'
     data.loc['2024-07-01':,'close']*=2
-    again,_=opt.optimize(*args,trials=3,device='cpu',root=tmp_path,apply=False)
+    again,_=opt.optimize(*args,trials=3,device='cpu',root=tmp_path)
     for path in (out,again):
         assert yaml.safe_load((path/'best.yaml').read_text())['parameters']==selected
     assert ticker_parameters('us_general','NVDA','2024-09-30',tmp_path)[1]==profile
+
+
+def test_apply_is_opt_in(tmp_path,monkeypatch):
+    dates=pd.bdate_range('2023-01-01','2024-09-30')
+    data=pd.DataFrame(dict(close=np.arange(len(dates))+100.,quote=100.),index=dates)
+    monkeypatch.setattr(opt,'load_history',lambda *a,**k:(data,data))
+    monkeypatch.setattr(opt,'forecast',lambda d,i,*a: np.full((2,len(i),15),-.5))
+    out,message=opt.optimize('NVDA','Kronos-small','01/01/2024','06/30/2024','07/01/2024','09/30/2024',
+                             trials=1,device='cpu',root=tmp_path)
+    assert (out/'best.yaml').exists() and not (tmp_path/'configs').exists()
+    assert 'did not beat the default or an unchanged price' in message
+
+
+@pytest.mark.parametrize('profile,ticker',[('spy_optimized','SPY'),('us_general','NVDA')])
+def test_builtin_profile_waits_for_its_selection_data(tmp_path,profile,ticker):
+    baseline=opt.SETTINGS['baseline']
+    assert ticker_parameters(profile,ticker,'2025-09-29',tmp_path)==(baseline,'untuned')
+    assert ticker_parameters(profile,ticker,'2025-09-30',tmp_path)[1]==profile

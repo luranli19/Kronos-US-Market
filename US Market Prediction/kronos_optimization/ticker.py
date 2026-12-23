@@ -12,7 +12,7 @@ import pandas as pd
 import torch
 import yaml
 
-from prediction_spy import COLUMNS, load_history, load_parameters, load_predictor, parse_date
+from prediction_spy import COLUMNS, default_parameters, load_history, load_predictor, parse_date
 from kronos_optimization.engine import HOME, contexts, write, sha
 from kronos_optimization.stages import loss, metrics
 
@@ -103,7 +103,7 @@ def save_profile(path,doc):
 
 
 def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,stride=5,
-             device='auto',offline=False,apply=True,notify=print,root=HOME):
+             device='auto',offline=False,apply=False,notify=print,root=HOME):
     ticker = ticker.strip().upper()
     if not re.fullmatch(r'[A-Z0-9]+(?:[-.][A-Z0-9]+)*',ticker) or re.match(r'^(CON|NUL|PRN|AUX|COM[1-9]|LPT[1-9])(\.|$)',ticker):
         raise ValueError('Enter a valid ticker symbol.')
@@ -133,7 +133,8 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
     def actual(i):
         return close[i[:,None]+np.arange(1,16)]/close[i,None]-1
     y=actual(idx)
-    protocol=dict(ticker=ticker,model=model,dates=list(map(str,dates)),months=months,stride=stride,
+    default,default_name=default_parameters('spy_optimized' if ticker=='SPY' else 'us_general',data.index[test[0]])
+    protocol=dict(ticker=ticker,default_profile=default_name,model=model,dates=list(map(str,dates)),months=months,stride=stride,
                   trials=trials,device=device,seeds=SEEDS,horizons=H,offline=offline,
                   data_hash=sha(pd.util.hash_pandas_object(data,index=True).values.tobytes()),
                   optimization_dates=list(map(str,data.index[idx])),test_dates=list(map(str,data.index[test])))
@@ -161,7 +162,6 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
              optimization_loss=best['loss'],trial=best['trial'])
     save_profile(out/'best.yaml',doc)
     notify('Parameters locked. Running the held-out backtest...')
-    default=load_parameters('spy_optimized' if ticker=='SPY' else 'us_general')
     truth=actual(test)
     forecasts={'optimized':forecast(data,test,p,device,offline),
                'default':forecast(data,test,default,device,offline),
@@ -176,8 +176,11 @@ def optimize(ticker,model,start,end,test_start,test_end,trials=30,months=0,strid
     write(out/'scores.json',summary)
     if apply:
         save_profile(root/'configs'/'optimized'/f'{ticker}.yaml',doc)
+    behind=[name for name,score in (('the default',summary['default']),('an unchanged price',1.)) if summary['optimized']>=score]
+    verdict=f"WARNING: The new settings did not beat {' or '.join(behind)}.\n" if behind else ''
     message=(f"{ticker} · {p['model']} · Lookback {p['lookback']} · T {p['temperature']} · k {p['top_k']} · p {p['top_p']}\n"
-             f"Backtest loss (lower is better)\nOptimized {summary['optimized']:.4f}  Default {summary['default']:.4f}  Zero return 1.0000\n"
-             + ('Ticker profile activated.' if apply else 'Results saved. Active forecast settings are unchanged.')+f'\n{out}')
+             f"Backtest loss (lower is better)\nOptimized {summary['optimized']:.4f}  Default ({default_name}) {summary['default']:.4f}  Zero return 1.0000\n"
+             + verdict
+             + ('Ticker profile activated.' if apply else 'Results saved. Active forecast settings are unchanged. To use them, rerun with Apply selected (--apply) or copy best.yaml to the ticker profile.')+f'\n{out}')
     notify(message)
     return out,message
