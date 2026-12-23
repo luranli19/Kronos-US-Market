@@ -10,5 +10,6 @@ yfinance
 pandas_market_calendars>=5
 PyYAML
 pyarrow
+lightgbm>=4.6,<5
 optuna==5.1.0
 pytest

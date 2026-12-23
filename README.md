@@ -12,6 +12,7 @@ Forecast SPY or another US equity for the next 15 NYSE sessions with pretrained 
 |---|---|
 | Forecast SPY | [prediction_spy.py](US%20Market%20Prediction/prediction_spy.py) |
 | Forecast a stock or ETF | [prediction_equity.py](US%20Market%20Prediction/prediction_equity.py) |
+| Forecast with LightGBM | [prediction_lightgbm.py](US%20Market%20Prediction/prediction_lightgbm.py) |
 | Optimize one ticker and evaluate it on later dates | [parameter_optimization.py](US%20Market%20Prediction/parameter_optimization.py) |
 
 ### Quick start
@@ -49,10 +50,13 @@ Kronos-US-Market/
 ├── US Market Prediction/          # US market applications and research
 │   ├── parameter_optimization.py   # Per-ticker optimization form and CLI
 │   ├── prediction_spy.py          # SPY entry point, shared forecasts, weekly backtests and plotting
+│   ├── prediction_lightgbm.py     # LightGBM forecasts, backtests and evaluation
+│   ├── lightgbm_model.py          # LightGBM features, matured labels and refitting
 │   ├── prediction_equity.py       # Ticker prompt and shared equity forecast workflow
 │   ├── configs/                    # Inference profiles and research settings
 │   │   ├── kronos_spy_optimized.yaml  # Built-in SPY parameters
 │   │   ├── kronos_us_general.yaml     # Built-in parameters for other tickers
+│   │   ├── lightgbm.yaml              # Fixed LightGBM settings
 │   │   └── kronos_optimization.yaml   # Search grid, date splits, seeds, assets and budgets
 │   ├── kronos_optimization/       # Optimization and evaluation package
 │   │   ├── __init__.py            # Python package marker
@@ -74,6 +78,7 @@ Kronos-US-Market/
 │   ├── verify_optimization.py     # Verify study outputs and holdout results
 │   ├── verify_checkpoints.py      # Recompute screening, finalist and replay scores
 │   ├── test_ticker_optimization.py # Test rolling dates, model coverage, profile isolation and leakage
+│   ├── test_lightgbm.py           # Test LightGBM causality, label maturity and scoring
 │   ├── test_optimization.py       # Test label boundaries, data leakage, metrics and sampling
 │   └── test_prediction_history.py # Test date input, exchange holidays and missing bars
 ├── README.md                      # Project documentation and commands
@@ -99,6 +104,23 @@ This example evaluates NVDA without changing its active settings.
 ```powershell
 & $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
 ```
+
+### LightGBM
+
+`prediction_lightgbm.py` forecasts the next 15 closes for any ticker, including SPY. It shares the Kronos data checks, dates, 54-week backtest and loss. It trains on the ticker's own bars since 2015 and needs no GPU or pretrained weights.
+
+```powershell
+& $py prediction_lightgbm.py SPY --forecast-only --no-show
+& $py prediction_lightgbm.py NVDA --backtest --no-show
+& $py prediction_lightgbm.py SPY --evaluate 2026-04-01 2026-12-11 --compare-kronos
+```
+
+- **Model.** One regression covers all horizons. Inputs are returns, volatility, range, moving-average gaps, volume ratios and the horizon. The target is the log return scaled by recent volatility. The output is close only.
+- **No lookahead.** The model refits at every forecast date using only labels that had matured by then. It needs 636 consecutive bars before the first forecast. Settings in `configs/lightgbm.yaml` were fixed in advance and have not been tuned.
+- **Evaluation.** `--evaluate START END` scores 15-session forecasts lying wholly inside the period. The dates match the `parameter_optimization.py` backtest for the same period and `--stride`. The table includes zero return (loss 1) and drift, the ticker's average past return. Beating zero but not drift means the model adds nothing beyond the long-run trend.
+- **Kronos comparison.** `--compare-kronos` adds the built-in Kronos profile on the same dates. That profile was selected on data through September 2025, so use later dates.
+
+Results go to `output/<ticker>/lightgbm/`.
 
 ### Script guide
 
@@ -209,10 +231,13 @@ Kronos-US-Market/
 ├── US Market Prediction/          # 我们开发的部分
 │   ├── parameter_optimization.py   # 专属参数优化弹窗及命令行入口
 │   ├── prediction_spy.py          # SPY 预测入口及两个程序共用的日线预测、周回测和绘图逻辑
+│   ├── prediction_lightgbm.py     # LightGBM 预测、周回测和评估入口
+│   ├── lightgbm_model.py          # LightGBM 特征、已到期标签和逐点重训
 │   ├── prediction_equity.py       # 个股预测入口，接收股票代码并调用共用逻辑
 │   ├── configs/                    # 优化参数与研究设置
 │   │   ├── kronos_spy_optimized.yaml  # SPY 专用推理参数
 │   │   ├── kronos_us_general.yaml     # 其他美股通用推理参数
+│   │   ├── lightgbm.yaml              # LightGBM 固定参数
 │   │   └── kronos_optimization.yaml   # 搜索范围、日期划分、随机种子、验证标的和预算
 │   ├── kronos_optimization/       # 参数优化与评估模块
 │   │   ├── __init__.py            # 标识 Python 包
@@ -234,6 +259,7 @@ Kronos-US-Market/
 │   ├── verify_optimization.py     # 复核参数优化与留出评估的产物
 │   ├── verify_checkpoints.py      # 复算三种模型的筛选、复评和回放分数
 │   ├── test_ticker_optimization.py # 窗口边界、模型覆盖、参数隔离和未来数据检查
+│   ├── test_lightgbm.py           # 检查 LightGBM 因果性、标签到期和评分
 │   ├── test_optimization.py       # 检查时间对齐、未来数据泄漏、指标和采样逻辑
 │   └── test_prediction_history.py # 检查日期输入、节假日和缺失行情处理
 ├── README.md                      # 项目说明与运行指南
@@ -279,6 +305,23 @@ Set-Location "US Market Prediction"
 ```powershell
 & $py parameter_optimization.py --ticker NVDA --model Kronos-mini --start 2024-01-01 --end 2024-06-30 --test-start 2024-07-01 --test-end 2024-09-30 --months 3 --stride 5 --trials 10 --no-apply
 ```
+
+## LightGBM 预测
+
+`prediction_lightgbm.py` 可预测包括 SPY 在内任意股票未来 15 个交易日的收盘价。行情校验、日期、54 周回测和损失函数均与 Kronos 共用。模型只用该股票 2015 年以来的日线训练，无需 GPU 或预训练权重。
+
+```powershell
+& $py prediction_lightgbm.py SPY --forecast-only --no-show
+& $py prediction_lightgbm.py NVDA --backtest --no-show
+& $py prediction_lightgbm.py SPY --evaluate 2026-04-01 2026-12-11 --compare-kronos
+```
+
+- **模型**。一个回归模型覆盖全部预测期限。输入为收益率、波动率、振幅、均线偏离、成交量比率和预测期限，目标为按近期波动率缩放的对数收益，仅输出收盘价。
+- **避免未来数据**。每个预测日重新训练，只使用当时已到期的标签。首次预测前需要 636 根连续日线。`configs/lightgbm.yaml` 中的参数为预先固定，未经调优。
+- **评估**。`--evaluate 开始 结束` 只计入 15 日结果完全落在区间内的预测。区间和 `--stride` 相同时，日期与 `parameter_optimization.py` 的回测一致。对照包括零收益（损失为 1）和 drift（该股票过去的平均收益）。若只优于零收益而不优于 drift，说明模型没有提供长期趋势以外的信息。
+- **与 Kronos 比较**。`--compare-kronos` 在相同日期加入内置 Kronos 配置。该配置使用截至 2025 年 9 月的数据选出，应选择更晚的日期比较。
+
+结果保存在 `output/<股票代码>/lightgbm/`。
 
 ## 脚本使用指南
 

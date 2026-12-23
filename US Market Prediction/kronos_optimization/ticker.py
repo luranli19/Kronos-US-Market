@@ -22,6 +22,15 @@ H = [1, 3, 5, 10, 15]
 SEEDS = [42, 123]
 
 
+def origin_indices(dates, a, b, stride, warmup):
+    pos = np.flatnonzero((dates >= a) & (dates <= b))
+    eligible = pos[:-15]
+    chosen = eligible[eligible >= warmup-1][::stride]
+    if len(chosen)<2:
+        raise ValueError(f'Too few forecast dates from {a.date()} to {b.date()}. Widen the date range or shorten the sampling interval.')
+    return chosen
+
+
 def plan(dates, start, end, test_start, test_end, months, stride, warmup):
     """Select forecast origins whose entire 15-session target fits inside each interval."""
     start, end, test_start, test_end = map(pd.Timestamp, (start, end, test_start, test_end))
@@ -31,12 +40,7 @@ def plan(dates, start, end, test_start, test_end, months, stride, warmup):
         raise ValueError('Check the window length and sampling interval.')
 
     def indices(a,b):
-        pos = np.flatnonzero((dates >= a) & (dates <= b))
-        eligible = pos[:-15]
-        chosen = eligible[eligible >= warmup-1][::stride]
-        if len(chosen)<2:
-            raise ValueError(f'Too few forecast dates from {a.date()} to {b.date()}. Widen the date range or shorten the sampling interval.')
-        return chosen
+        return origin_indices(dates,a,b,stride,warmup)
 
     windows = []
     if months:

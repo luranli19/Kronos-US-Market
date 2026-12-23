@@ -180,17 +180,17 @@ def predict_sessions(predictor, history, future, params):
     return context, forecast
 
 
-def plot_weekly_backtest(results, output, ticker, pyplot):
+def plot_weekly_backtest(results, output, ticker, pyplot, label="Kronos"):
     dates = results["week_close_date"]
     prior_close = results["baseline_close"]
     series = [
         ("Actual", results["actual_close"], "#263547", "-"),
-        ("Kronos", results["predicted_close"], "#0079a8", "--"),
+        (label, results["predicted_close"], "#0079a8", "--"),
     ]
     figure = pyplot.figure(figsize=(12, 7), layout="constrained")
     price_axis, move_axis = figure.subplots(2, 1, sharex=True)
-    for label, close, color, linestyle in series:
-        price_axis.plot(dates, close, label=label, color=color, linestyle=linestyle)
+    for name, close, color, linestyle in series:
+        price_axis.plot(dates, close, label=name, color=color, linestyle=linestyle)
         move = 100 * (close / prior_close - 1)
         move_axis.plot(dates, move, color=color, linestyle=linestyle, marker=".", markersize=4)
 
@@ -220,8 +220,9 @@ def forecast_sessions(calendar, last, cutoff):
     return sessions
 
 
-def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, cutoff):
-    context, forecast = predict_sessions(predictor, history, sessions, params)
+def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, cutoff,
+                  predict=predict_sessions, label="Kronos"):
+    context, forecast = predict(predictor, history, sessions, params)
     forecast = forecast.loc[forecast.index > cutoff].copy()
     forecast["requested_date"] = cutoff.date()
     forecast["last_observed"] = context.index[-1].date()
@@ -229,14 +230,14 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     title = f"{ticker} · 15 sessions after {cutoff.date()} · last close {context.index[-1].date()}"
     print(f"\n{title}")
     print(f"Last complete {ticker} bar used: {context.index[-1].date()}")
-    print(forecast[COLUMNS].to_string(float_format=lambda value: f"{value:.2f}"))
+    print(forecast[[c for c in COLUMNS if c in forecast]].to_string(float_format=lambda value: f"{value:.2f}"))
 
     figure, axis = pyplot.subplots(figsize=(10, 5), layout="constrained")
     actual = context["quote"].tail(20)
     projected = pd.concat([actual.tail(1), forecast["close"]])
     axis.plot(actual.index, actual, color="#263547", label="Actual close")
     axis.plot(projected.index, projected, color="#0079a8", linestyle="--", marker="o",
-              markersize=4, label="Kronos total-return equivalent")
+              markersize=4, label=f"{label} total-return equivalent")
     axis.axvline(actual.index[-1], color="#89939e", linewidth=0.8)
     axis.set(title=title, xlabel="Trading date", ylabel="Close ($)")
     axis.grid(axis="y", alpha=0.25)
@@ -251,7 +252,8 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     print(f"Saved {chart.resolve()}")
 
 
-def backtest_weekly(predictor, history, weeks, output, ticker, pyplot, params):
+def backtest_weekly(predictor, history, weeks, output, ticker, pyplot, params,
+                    predict=predict_sessions, label="Kronos"):
     completed = [week.index for _, week in weeks if week.index[-1] <= history.index[-1]]
     if len(completed) < 54:
         raise RuntimeError(f"The {ticker} history does not cover 54 completed trading weeks.")
@@ -259,7 +261,7 @@ def backtest_weekly(predictor, history, weeks, output, ticker, pyplot, params):
     for sessions in completed[-54:]:
         if sessions[-1] not in history.index:
             raise RuntimeError(f"Missing actual {ticker} closing bar for {sessions[-1].date()}.")
-        context, forecast = predict_sessions(predictor, history, sessions, params)
+        context, forecast = predict(predictor, history, sessions, params)
         baseline = context.quote.iloc[-1]
         rows.append({
             "week_start": sessions[0],
@@ -279,23 +281,36 @@ def backtest_weekly(predictor, history, weeks, output, ticker, pyplot, params):
     results["baseline_error"] = results["baseline_close"] - results["actual_close"]
     results.to_csv(output, index=False)
     chart = output.with_suffix(".png")
-    plot_weekly_backtest(results, chart, ticker, pyplot)
+    plot_weekly_backtest(results, chart, ticker, pyplot, label)
     actual_move = results["actual_close"] - results["baseline_close"]
     predicted_move = results["predicted_close"] - results["baseline_close"]
     direction = ((actual_move * predicted_move > 0) | ((actual_move == 0) & (predicted_move == 0))).mean()
     print(f"Week-end closes: {results['week_close_date'].iloc[0].date()} through "
           f"{results['week_close_date'].iloc[-1].date()}")
-    for name, column in [("Kronos", "model_error"), ("Carry-forward", "baseline_error")]:
+    for name, column in [(label, "model_error"), ("Carry-forward", "baseline_error")]:
         errors = results[column]
         print(f"{name}: MAE ${errors.abs().mean():.2f}, "
               f"RMSE ${(errors.pow(2).mean()) ** 0.5:.2f}, "
               f"MAPE {(errors.abs() / results['actual_close']).mean():.2%}")
-    print(f"Kronos direction accuracy: {direction:.2%}")
+    print(f"{label} direction accuracy: {direction:.2%}")
     print(f"Always-up direction accuracy: {(actual_move > 0).mean():.2%}")
     wins = (results["model_error"].abs() < results["baseline_error"].abs()).sum()
-    print(f"Kronos had the lower absolute error in {wins}/{len(results)} weeks.")
+    print(f"{label} had the lower absolute error in {wins}/{len(results)} weeks.")
     print(f"Saved {output.resolve()}")
     print(f"Saved {chart.resolve()}")
+
+
+def run_directory(base, history, schedule, as_of, cutoff, offline):
+    """Separate dated, offline and stale runs so they never overwrite a current forecast."""
+    if as_of:
+        base = base / "as_of" / as_of.isoformat()
+    if offline:
+        base = base / "offline" / str(history.index[-1].date())
+    elif history.index[-1] < schedule.index[(schedule.market_close <= pd.Timestamp.now(tz="UTC")) &
+                                            (schedule.index <= (cutoff if as_of else schedule.index[-1]))][-1]:
+        base = base / "stale" / str(history.index[-1].date())
+    base.mkdir(parents=True, exist_ok=True)
+    return base
 
 
 def choose_ticker():
@@ -362,15 +377,7 @@ def main(equity_output=None, profile="us_general"):
     history, schedule = load_history(ticker, offline=args.offline, lookback=16, as_of=args.as_of)
     cutoff = pd.Timestamp(args.as_of) if args.as_of else history.index[-1]
     params, selected = ticker_parameters(profile, ticker, history.index[-1])
-    output_dir = output_dir / selected
-    if args.as_of:
-        output_dir = output_dir / "as_of" / args.as_of.isoformat()
-    if args.offline:
-        output_dir = output_dir / "offline" / str(history.index[-1].date())
-    elif history.index[-1] < schedule.index[(schedule.market_close <= pd.Timestamp.now(tz="UTC")) &
-                                            (schedule.index <= (cutoff if args.as_of else schedule.index[-1]))][-1]:
-        output_dir = output_dir / "stale" / str(history.index[-1].date())
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = run_directory(output_dir / selected, history, schedule, args.as_of, cutoff, args.offline)
     file_prefix = ticker.lower()
     predictor = load_predictor(params, None if args.device == "auto" else args.device, offline=args.offline)
     print(f"Forecast profile {selected}: {params}. Prices are total-return equivalents.")
