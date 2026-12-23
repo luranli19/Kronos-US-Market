@@ -103,7 +103,10 @@ def retry_gaps(ticker, history, sessions):
     overlap = window[~bad.loc[window]]
     if (overlap.empty or invalid.loc[overlap].any()
             or (gaps[0] > sessions[0] and overlap[0] >= gaps[0])
-            or not np.array_equal(bars.loc[overlap, COLUMNS], retry.loc[overlap, COLUMNS])):
+            or not np.allclose(retry.loc[overlap, COLUMNS[:4]], bars.loc[overlap, COLUMNS[:4]],
+                               rtol=1e-6, atol=0)
+            or not np.allclose(retry.loc[overlap, "volume"], bars.loc[overlap, "volume"],
+                               rtol=1e-3, atol=0)):
         print(f"WARNING: {ticker} retry rejected: missing or inconsistent overlapping OHLC/volume.")
         return history
     added = gaps[~invalid.loc[gaps]]
@@ -198,7 +201,11 @@ def current_utc():
     return pd.Timestamp.now(tz="UTC")
 
 
-def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_profile=None):
+def completed_sessions(schedule, cutoff, now):
+    return schedule.index[(schedule["market_close"] <= now) & (schedule.index <= pd.Timestamp(cutoff))]
+
+
+def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_profile=None, now=None):
     if offline:
         cache = MARKET_DIR / "optimization_data" / f"{ticker}.parquet"
         if not cache.is_file():
@@ -214,17 +221,25 @@ def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_pro
         raise RuntimeError(f"No daily bars for {ticker}.")
     history = normalize(history).drop(columns=["adj close"], errors="ignore")
 
-    now = current_utc()
+    now = current_utc() if now is None else now
     today = as_of or now.tz_convert("America/New_York").date()
     calendar = mcal.get_calendar("NYSE")
     schedule = calendar.schedule(
         start_date=min(today - timedelta(days=800), history.index[0].date()),
         end_date=today + timedelta(days=45),
     )
-    completed = schedule.index[(schedule["market_close"] <= now) & (schedule.index <= pd.Timestamp(today))]
+    completed = completed_sessions(schedule, today, now)
     latest_available = completed.intersection(history.index)
     if latest_available.empty:
         raise RuntimeError(f"No {ticker} bars for completed sessions.")
+    if offline and forecast_profile is not None and as_of is None:
+        # Anchor before selecting a continuous block. A gap may move only the observation date.
+        _, bad = checked_bars(history, latest_available)
+        valid = latest_available[~bad]
+        if valid.empty:
+            raise RuntimeError(f"No valid completed daily bars in the {ticker} cache.")
+        completed = completed[completed <= valid[-1]]
+        latest_available = valid
     last_bar = latest_available[-1]
     if last_bar < completed[-1]:
         print(
@@ -505,7 +520,7 @@ def main(equity_output=None, profile="us_general"):
             parser.error("Enter a Yahoo Finance ticker such as AAPL or BRK-B.")
         output_dir = equity_output / ticker
 
-    if args.as_of is None and not args.no_show and not args.backtest:
+    if args.as_of is None and not args.offline and not args.no_show and not args.backtest:
         args.as_of = choose_date(ticker)
         if args.as_of is None:
             return
@@ -518,14 +533,15 @@ def main(equity_output=None, profile="us_general"):
     if ticker == "SPY":
         profile = "spy_optimized"
     print(f"Loading completed daily bars for {ticker}.")
+    now = current_utc()
     history, schedule, params, selected, cutoff, daily = load_history(
-        ticker, offline=args.offline, as_of=args.as_of, forecast_profile=profile)
+        ticker, offline=args.offline, as_of=args.as_of, forecast_profile=profile, now=now)
     output_dir = output_dir / selected
     if args.as_of:
         output_dir = output_dir / "as_of" / args.as_of.isoformat()
     if args.offline:
         output_dir = output_dir / "offline" / str(history.index[-1].date())
-    elif len(daily) > DAILY_HORIZON:
+    if history.index[-1] < completed_sessions(schedule, cutoff, now)[-1]:
         output_dir = output_dir / "stale" / str(history.index[-1].date())
     output_dir.mkdir(parents=True, exist_ok=True)
     file_prefix = ticker.lower()

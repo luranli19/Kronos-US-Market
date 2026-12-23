@@ -215,3 +215,73 @@ def test_retry_failure_rechecks_changed_profile(daily_data, monkeypatch):
     history, _, params, selected, _, _ = spy.load_history("INTC", forecast_profile="us_general")
     assert selected == "earlier" and params["lookback"] == 32
     assert len(history) == 40 and history.index[-1] == pd.Timestamp("2026-12-21")
+
+
+@pytest.mark.parametrize("end,first,last", [
+    ("2025-09-30", "2025-10-01", "2025-10-21"),
+    ("2026-12-11", "2026-12-14", "2027-01-05"),
+    ("2026-12-23", "2026-12-24", "2027-01-15"),
+])
+def test_offline_default_uses_valid_cache_end(daily_data, monkeypatch, tmp_path, end, first, last):
+    import prediction_spy as spy
+
+    calendar = spy.mcal.get_calendar("NYSE").schedule("2025-01-01", end)
+    cache = pd.DataFrame(100., index=calendar.index, columns=spy.COLUMNS)
+    cache["dividends"] = cache["stock splits"] = 0.
+    observed = end
+    if end == "2026-12-23":
+        cache = cache.drop("2026-12-22")
+        observed = "2026-12-21"
+    else:
+        cache.loc[pd.Timestamp(end) + pd.Timedelta(days=1)] = float("nan")
+    monkeypatch.setattr(spy, "MARKET_DIR", tmp_path)
+    monkeypatch.setattr(spy, "ticker_parameters", lambda *a: (dict(lookback=64), "test"))
+    (tmp_path / "optimization_data").mkdir()
+    cache.to_parquet(tmp_path / "optimization_data/INTC.parquet")
+    history, _, _, _, cutoff, daily = spy.load_history("INTC", offline=True, forecast_profile="us_general")
+    shown = daily[daily > cutoff]
+    assert cutoff == pd.Timestamp(end)
+    assert history.index[-1] == pd.Timestamp(observed)
+    assert len(shown) == 15
+    assert (shown[0], shown[-1]) == (pd.Timestamp(first), pd.Timestamp(last))
+
+
+@pytest.mark.parametrize("hour,stale", [(17, False), (22, True)])
+def test_output_uses_closed_session(daily_data, monkeypatch, tmp_path, hour, stale):
+    import sys
+    from types import SimpleNamespace
+    import prediction_spy as spy
+
+    monkeypatch.setattr(spy, "current_utc", lambda: pd.Timestamp(f"2026-12-23 {hour}:00", tz="UTC"))
+    bars = daily_data.drop("2026-12-22") if stale else daily_data
+    calls = mock_daily(monkeypatch, bars, pd.DataFrame())
+    monkeypatch.setattr(spy, "ticker_parameters", lambda *a: (dict(lookback=64), "test"))
+    monkeypatch.setattr(spy, "load_predictor", lambda *a, **kw: SimpleNamespace(device="cpu"))
+    monkeypatch.setattr(spy, "OUTPUT_DIR", tmp_path)
+    saved = []
+
+    def capture(model, history, daily, output, *args):
+        assert history.index[-1] == pd.Timestamp("2026-12-21" if stale else "2026-12-22")
+        saved.append(output)
+
+    monkeypatch.setattr(spy, "save_forecast", capture)
+    monkeypatch.setattr(sys, "argv", ["prediction_spy.py", "--as-of", "2026-12-23",
+                                      "--no-show", "--forecast-only"])
+    spy.main()
+    assert len(calls) == (2 if stale else 1)
+    assert ("stale" in saved[0].relative_to(tmp_path).parts) == stale
+
+
+@pytest.mark.parametrize("price_change,volume_change,accept", [
+    (1e-12, 0.0001, True), (0.1, 0, False), (0, 0.0011, False),
+])
+def test_retry_relative_tolerance(daily_data, monkeypatch, price_change, volume_change, accept):
+    import prediction_spy as spy
+
+    original = daily_data.drop("2026-12-22")
+    retry = daily_data.copy()
+    retry.loc["2026-12-21", "high"] += price_change
+    retry.loc["2026-12-23", "volume"] *= 1 + volume_change
+    mock_daily(monkeypatch, retry)
+    result = spy.retry_gaps("INTC", original, daily_data.index)
+    pd.testing.assert_frame_equal(result, daily_data if accept else original, check_freq=False)
