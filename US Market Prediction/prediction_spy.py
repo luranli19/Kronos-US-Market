@@ -75,7 +75,7 @@ def checked_bars(history, sessions):
     return bars, bad
 
 
-def retry_gaps(ticker, history, sessions):
+def retry_gaps(ticker, history, sessions, splits=None):
     """Retry recent daily gaps once, requiring agreement on the surrounding bars."""
     bars, bad = checked_bars(history, sessions)
     # Limit retries to the longest built-in context, retaining earlier overlap for verification.
@@ -95,6 +95,8 @@ def retry_gaps(ticker, history, sessions):
         print(f"WARNING: {ticker} daily retry returned no rows.")
         return history
     fresh = normalize(raw)
+    if splits is not None and "stock splits" in fresh:
+        splits.update(fresh.index[fresh["stock splits"].fillna(0) != 0].intersection(window))
     if set(fresh.columns).intersection({"capital gains", "stock splits"}) - set(bars.columns):
         print(f"WARNING: {ticker} retry rejected: inconsistent corporate action fields.")
         return history
@@ -205,7 +207,8 @@ def completed_sessions(schedule, cutoff, now):
     return schedule.index[(schedule["market_close"] <= now) & (schedule.index <= pd.Timestamp(cutoff))]
 
 
-def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_profile=None, now=None):
+def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_profile=None, now=None,
+                 prompt_manual=False, allow_manual=True):
     if offline:
         cache = MARKET_DIR / "optimization_data" / f"{ticker}.parquet"
         if not cache.is_file():
@@ -247,13 +250,26 @@ def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_pro
             f"The exchange has completed sessions through {completed[-1].date()}."
         )
     sessions = completed[(completed >= latest_available[0]) & (completed <= last_bar)]
+    manual_dates = []
     if forecast_profile is None:
         bars = validated_history(ticker, history, sessions, lookback)
     else:
         sessions = completed[completed >= latest_available[0]]
         history = history.loc[history.index.isin(sessions)]
         if not offline:
-            history = retry_gaps(ticker, history, sessions)
+            splits = set()
+            if "stock splits" in history:
+                splits.update(history.index[history["stock splits"].fillna(0) != 0])
+            history = retry_gaps(ticker, history, sessions, splits)
+            if allow_manual:
+                from manual_bars import supplement
+
+                path = MARKET_DIR / "manual_data" / f"{ticker}.csv"
+                raw, bad = checked_bars(history, sessions)
+                if path.is_file() or (prompt_manual and bad.any()):
+                    latest, _ = ticker_parameters(forecast_profile, ticker, sessions[-1])
+                    history, manual_dates = supplement(
+                        ticker, path, raw, bad, latest["lookback"], prompt_manual, splits)
         bars, params, selected = forecast_history(ticker, history, sessions, forecast_profile)
         cutoff = pd.Timestamp(as_of) if as_of else completed[-1]
         daily = forecast_sessions(schedule.index, bars.index[-1], cutoff)
@@ -262,6 +278,7 @@ def load_history(ticker, offline=False, lookback=64, as_of=None, *, forecast_pro
     data["quote"] = bars.close
     data["volume_scale"] = bars.volume.iloc[0] / 1e6
     if forecast_profile is not None:
+        data.attrs["manual_dates"] = sorted(set(manual_dates).intersection(data.index))
         return data, schedule, params, selected, cutoff, daily
     return data, schedule
 
@@ -354,8 +371,13 @@ def save_forecast(predictor, history, sessions, output, ticker, pyplot, params, 
     forecast = forecast.loc[forecast.index > cutoff].copy()
     forecast["requested_date"] = cutoff.date()
     forecast["last_observed"] = context.index[-1].date()
+    used = history.attrs.get("manual_dates", [])
+    forecast["manual_sessions"] = ";".join(str(day.date()) for day in used if day in context.index)
     forecast.to_csv(output)
     title = f"{ticker} · 15 sessions after {cutoff.date()} · last close {context.index[-1].date()}"
+    if forecast["manual_sessions"].iloc[0]:
+        title += " · manual data"
+        print(f"Manual sessions used: {forecast['manual_sessions'].iloc[0]}")
     print(f"\n{title}")
     print(f"Last complete {ticker} bar used: {context.index[-1].date()}")
     shown = COLUMNS + [c for c in ("close_low", "close_high") if c in forecast]
@@ -535,7 +557,8 @@ def main(equity_output=None, profile="us_general"):
     print(f"Loading completed daily bars for {ticker}.")
     now = current_utc()
     history, schedule, params, selected, cutoff, daily = load_history(
-        ticker, offline=args.offline, as_of=args.as_of, forecast_profile=profile, now=now)
+        ticker, offline=args.offline, as_of=args.as_of, forecast_profile=profile, now=now,
+        prompt_manual=not args.no_show, allow_manual=not args.backtest)
     output_dir = output_dir / selected
     if args.as_of:
         output_dir = output_dir / "as_of" / args.as_of.isoformat()
@@ -548,7 +571,13 @@ def main(equity_output=None, profile="us_general"):
     predictor = load_predictor(params, None if args.device == "auto" else args.device, offline=args.offline)
     print(f"Forecast profile {selected}: {params}. Prices are total-return equivalents.")
     print(f"Kronos device: {predictor.device}")
-    if not args.forecast_only:
+    forecast_data = history
+    if history.attrs.get("manual_dates") and not args.forecast_only:
+        # Earlier adjusted rows depend only on earlier Yahoo observations.
+        first_manual = history.attrs["manual_dates"][0]
+        history = history.loc[history.index < first_manual]
+        print(f"Backtests exclude manual data and stop before {first_manual.date()}.")
+    if not args.forecast_only and not history.empty:
         weeks = list(schedule.groupby(schedule.index.to_period("W-SUN")))
         # Use settings that were already available at the first backtest origin.
         complete = [d for _, d in weeks if d.index[-1] <= history.index[-1]]
@@ -589,7 +618,7 @@ def main(equity_output=None, profile="us_general"):
         if len(daily) > DAILY_HORIZON:
             print(f"Projecting {len(daily)-DAILY_HORIZON} intervening session(s) before the displayed forecast.")
         save_forecast(
-            predictor, history, daily, output_dir / f"{file_prefix}_forecast.csv",
+            predictor, forecast_data, daily, output_dir / f"{file_prefix}_forecast.csv",
             ticker, pyplot, params, cutoff, errors,
         )
     if not args.no_show:

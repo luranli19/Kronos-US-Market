@@ -36,6 +36,12 @@ In PyCharm, select the virtual environment's Python interpreter. The equity app 
 
 The first online run downloads daily bars from Yahoo Finance and pinned weights from Hugging Face. The forecast begins on the first trading session after the requested date. If the market is open or the latest close is missing, the model projects intervening sessions from the last valid close and displays the requested 15 sessions. Prices are total-return equivalents anchored to the last observed quote. Historical data can change with vendor revisions. Online forecasts retry recent gaps once and, if necessary, use the latest sufficiently long continuous block, reporting excluded bars and projecting intervening sessions without filling prices.
 
+#### Missing daily bars
+
+For SPY and equity forecasts, the app retries Yahoo once, checks saved bars, then asks only about unresolved gaps that prevent use of the latest completed NYSE session through the requested date. At most five sessions can be entered together. Cancel to discard the pending batch and use the continuous-history fallback. Never enter a split day. Use verified regular-session OHLC prices without dividend adjustment, volume in shares and the cash dividend per share (default 0). A close more than 20% from either neighbor or volume outside 0.2–5 times the median of up to 20 previous valid days requires confirmation.
+
+Local `manual_data/<ticker>.csv` files are ignored by Git. Each record includes its UTC entry time and preceding valid Yahoo date and close. A missing anchor or a close revision above 0.1% invalidates the record. A valid Yahoo bar always wins. `--no-show` can reuse saved records without prompting. `--offline`, backtest-only runs, optimization and research never use them. During a combined run, backtests stop before the first manual bar in the selected history. Check the terminal, the forecast CSV's `manual_sessions` column (semicolon-separated dates, blank if none) and the chart title for manual data.
+
 ### Project structure
 
 The upstream model lives in `model/`. All application scripts and research tools live in [US Market Prediction](US%20Market%20Prediction/).
@@ -49,6 +55,7 @@ Kronos-US-Market/
 ├── US Market Prediction/          # US market applications and research
 │   ├── parameter_optimization.py   # Per-ticker optimization form and CLI
 │   ├── prediction_spy.py          # SPY entry point, shared forecasts, weekly backtests and plotting
+│   ├── manual_bars.py             # Local bar validation, entry dialog and atomic CSV storage
 │   ├── prediction_equity.py       # Ticker prompt and shared equity forecast workflow
 │   ├── configs/                    # Inference profiles and research settings
 │   │   ├── kronos_spy_optimized.yaml  # Built-in SPY parameters
@@ -75,6 +82,7 @@ Kronos-US-Market/
 │   ├── verify_checkpoints.py      # Recompute screening, finalist and replay scores
 │   ├── test_ticker_optimization.py # Test rolling dates, model coverage, profile isolation and leakage
 │   ├── test_optimization.py       # Test label boundaries, data leakage, metrics and sampling
+│   ├── test_manual_bars.py        # Simulated manual entry, reuse and isolation checks
 │   └── test_prediction_history.py # Test date input, exchange holidays and missing bars
 ├── README.md                      # Project documentation and commands
 ├── requirements.txt               # Python dependencies
@@ -213,6 +221,7 @@ Kronos-US-Market/
 ├── US Market Prediction/          # 我们开发的部分
 │   ├── parameter_optimization.py   # 专属参数优化弹窗及命令行入口
 │   ├── prediction_spy.py          # SPY 预测入口及两个程序共用的日线预测、周回测和绘图逻辑
+│   ├── manual_bars.py             # 手动日线校验、录入弹窗及本地 CSV 原子写入
 │   ├── prediction_equity.py       # 个股预测入口，接收股票代码并调用共用逻辑
 │   ├── configs/                    # 优化参数与研究设置
 │   │   ├── kronos_spy_optimized.yaml  # SPY 专用推理参数
@@ -239,6 +248,7 @@ Kronos-US-Market/
 │   ├── verify_checkpoints.py      # 复算三种模型的筛选、复评和回放分数
 │   ├── test_ticker_optimization.py # 窗口边界、模型覆盖、参数隔离和未来数据检查
 │   ├── test_optimization.py       # 检查时间对齐、未来数据泄漏、指标和采样逻辑
+│   ├── test_manual_bars.py        # 模拟手动录入、复用与隔离检查
 │   └── test_prediction_history.py # 检查日期输入、节假日和缺失行情处理
 ├── README.md                      # 项目说明与运行指南
 ├── requirements.txt               # Python 依赖
@@ -267,6 +277,12 @@ Set-Location "US Market Prediction"
 ```
 
 首次使用需要联网获取 Yahoo Finance 日线和 Hugging Face 的固定版本权重。CSV 与图表保存到 output 下的股票和参数目录。预测从指定日期后的首个 NYSE 交易日开始。盘中或最新收盘价缺失时会从最后有效收盘日开始推算，跨过中间交易日，只展示目标区间。价格为按起点报价换算的总回报等价价格。复权使用当日分红，历史数据可能因供应商修订而改变。 在线预测会对近期缺口补取一次，若仍缺失且后续行情不足，则回退到最近一段满足参数要求的连续行情，列出未使用的日线并推算中间交易日，不填造价格。
+
+#### 手动补充缺失日线
+
+SPY 和个股预测会先向 Yahoo 补取一次，再核对本地记录。只有剩余缺口妨碍使用请求日或之前最近已收盘的 NYSE 行情时，才逐日询问，最多 5 天。取消会放弃本批输入并回退到连续行情。拆分日请取消。请核实常规交易时段的开高低收价（未按分红调整）、成交股数、每股现金分红（默认 0）。收盘价与任一相邻有效收盘价偏差超过 20%，或成交量超出此前最多 20 个有效日成交量中位数的 0.2 至 5 倍时，需要再次确认。
+
+本地文件 `manual_data/<股票>.csv` 由 Git 忽略，记录 UTC 录入时间及前一有效 Yahoo 日线的日期和收盘价。该参考行情缺失或收盘价变化超过 0.1% 时，忽略对应手动记录。Yahoo 有效行情始终优先。`--no-show` 可复用记录但不弹窗。`--offline`、仅回测模式、参数优化和研究流程均不使用手动记录。预测同时运行回测时，回测截止于所选历史中第一条手动行情之前。终端和预测 CSV 的 `manual_sessions` 列标出实际使用的日期（分号分隔，无则留空），图标题会注明 `manual data`。
 
 ## 按股票优化参数
 
